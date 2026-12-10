@@ -14,7 +14,6 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
-  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -162,6 +161,13 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
         threadId: ThreadId.make("linked-parent"),
         title: "Linked parent",
       },
+      handoff: {
+        state: "departed",
+        handoffId: "handoff:fork-source",
+        environmentId: EnvironmentId.make("linked-environment"),
+        label: "Linked laptop",
+        threadId: ThreadId.make("linked-moved-source"),
+      },
       historyOrigin: "v1_import",
       linkOrigin,
       tags: ["private"],
@@ -180,6 +186,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isUndefined(result.targetThread.delegatedFrom);
+    assert.isUndefined(result.targetThread.handoff);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);
@@ -293,28 +300,17 @@ it.effect("preserves pull request context without inheriting any watches", () =>
   }),
 );
 
-it.effect(
-  "ordinary forks clear the side chat mark and manual filing inherited from the source",
-  () =>
-    Effect.gen(function* () {
-      const base = makeSourceThread();
-      const sourceThread: OrchestrationV2AppThread = {
-        ...base,
-        lineage: { ...base.lineage, sideChat: true },
-        filedUnderThreadId: ThreadId.make("thread:filed-under"),
-        legacyFork: {
-          sourceThreadId: ThreadId.make("thread:legacy-source"),
-          sourceTurnId: null,
-          sourceMessageId: null,
-          forkedAt: "2026-07-24T09:00:00.000Z",
-        },
-      };
-      const result = yield* planFork(makeSourceRun("completed"), undefined, { sourceThread });
-      assert.isUndefined(result.targetThread.lineage.sideChat);
-      assert.isNull(result.targetThread.filedUnderThreadId);
-      assert.isUndefined(result.targetThread.legacyFork);
-      assert.equal(result.targetThread.runtimeMode, sourceThread.runtimeMode);
-    }),
+it.effect("ordinary forks clear the side chat mark inherited from the source", () =>
+  Effect.gen(function* () {
+    const base = makeSourceThread();
+    const sourceThread: OrchestrationV2AppThread = {
+      ...base,
+      lineage: { ...base.lineage, sideChat: true },
+    };
+    const result = yield* planFork(makeSourceRun("completed"), undefined, { sourceThread });
+    assert.isUndefined(result.targetThread.lineage.sideChat);
+    assert.equal(result.targetThread.runtimeMode, sourceThread.runtimeMode);
+  }),
 );
 
 it("keeps delegated children out of side chats when their parent is a side chat", () => {
@@ -322,7 +318,6 @@ it("keeps delegated children out of side chats when their parent is a side chat"
   const parentThread: OrchestrationV2AppThread = {
     ...base,
     lineage: { ...base.lineage, sideChat: true },
-    filedUnderThreadId: ThreadId.make("thread:filed-under"),
   };
   const child = makeSubagentChildThread({
     parentThread,
@@ -337,11 +332,9 @@ it("keeps delegated children out of side chats when their parent is a side chat"
     creationSource: "mcp",
   });
   assert.isUndefined(child.lineage.sideChat);
-  assert.isNull(child.filedUnderThreadId);
   assert.equal(child.lineage.relationshipToParent, "subagent");
   assert.equal(child.lineage.parentThreadId, sourceThreadId);
 });
-
 it.effect("rejects in-progress and rolled-back fork sources", () =>
   Effect.gen(function* () {
     for (const status of ["running", "rolled_back"] as const) {

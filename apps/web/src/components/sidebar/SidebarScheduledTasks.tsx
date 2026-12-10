@@ -31,10 +31,8 @@ import { useScheduledTaskEditorStore } from "../../scheduledTaskEditorStore";
 import { useConnectedEnvironmentIds } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import {
-  ScheduledRelativeLabel,
-  useScheduledTaskActions,
-} from "../settings/ScheduledTasksSettings";
+import { ScheduledRelativeLabel } from "../settings/ScheduledRelativeLabel";
+import { useScheduledTaskActions } from "../settings/ScheduledTasksSettings";
 import { scheduleLabel } from "../settings/scheduledTasksSettings.logic";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader, SectionHeaderStatus } from "../ui/collapsible-section-header";
@@ -205,7 +203,7 @@ function ScheduledTaskRow({
                 type="button"
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={m(msg("Actions for {title}", { title: task.title }))}
+                aria-label={m(msg`Actions for ${{ title: task.title }}`)}
               />
             }
           >
@@ -253,9 +251,9 @@ function ScheduledTaskRow({
 
 function taskStatusLabel(task: ScheduledTask, timestampFormat: TimestampFormat): ReactNode {
   const schedule = scheduleLabel(task.schedule, timestampFormat);
-  if (!task.enabled) return m(msg("{schedule} · paused", { schedule }));
-  if (task.lastRunStatus === "running") return m(msg("{schedule} · running", { schedule }));
-  if (task.lastRunStatus === "failed") return m(msg("{schedule} · last run failed", { schedule }));
+  if (!task.enabled) return m(msg`${{ schedule }} · paused`);
+  if (task.lastRunStatus === "running") return m(msg`${{ schedule }} · running`);
+  if (task.lastRunStatus === "failed") return m(msg`${{ schedule }} · last run failed`);
   if (task.schedule.type === "webhook" || task.nextRunAt === null) return schedule;
   return (
     <>

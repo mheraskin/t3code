@@ -11,7 +11,6 @@ import {
   ModelSelection,
   type OrchestrationV2AppThread,
   OrchestrationV2AppThreadJson,
-  OrchestrationV2LegacyForkOrigin,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
@@ -70,19 +69,6 @@ interface LegacyRepairRow extends LegacyThreadRow {
   readonly payload_json: string;
 }
 
-interface LegacyForkRow {
-  readonly thread_id: string;
-  readonly project_id: string;
-  readonly fork_json: string | null;
-  readonly side_chat: number | null;
-  readonly parent_thread_id: string | null;
-}
-
-type LegacyForkMetadata = Pick<
-  OrchestrationV2AppThread,
-  "filedUnderThreadId" | "legacyFork" | "lineage"
->;
-
 interface LegacyMessageRow {
   readonly message_id: string;
   readonly thread_id: string;
@@ -139,8 +125,6 @@ const decodeModelSelection = Schema.decodeUnknownOption(ModelSelection);
 const decodeAttachments = Schema.decodeUnknownOption(Schema.Array(ChatAttachment));
 const decodePullRequests = Schema.decodeUnknownOption(Schema.Array(ThreadPullRequestLink));
 const decodeLinkedPullRequest = Schema.decodeUnknownOption(ThreadLinkedPullRequest);
-const decodeLegacyFork = Schema.decodeUnknownOption(OrchestrationV2LegacyForkOrigin);
-const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
 const decodeStoredThread = Schema.decodeUnknownOption(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
 );
@@ -212,11 +196,7 @@ function nullableDateTime(value: string | null, fallback: DateTime.Utc): DateTim
   return value === null ? null : dateTimeOr(value, fallback);
 }
 
-function importedThread(
-  row: LegacyThreadRow,
-  importedAt: DateTime.Utc,
-  forkMetadata?: LegacyForkMetadata,
-): OrchestrationV2AppThread {
+function importedThread(row: LegacyThreadRow, importedAt: DateTime.Utc): OrchestrationV2AppThread {
   const createdAt = dateTimeOr(row.created_at, dateTimeOr(row.updated_at, importedAt));
   const updatedAt = dateTimeOr(row.updated_at, createdAt);
   const threadId = ThreadId.make(row.thread_id);
@@ -258,8 +238,6 @@ function importedThread(
       rootThreadId: threadId,
     },
     forkedFrom: null,
-    filedUnderThreadId: null,
-    ...forkMetadata,
     createdAt,
     updatedAt,
     archivedAt: nullableDateTime(row.archived_at, updatedAt),
@@ -364,122 +342,10 @@ function chunks<A>(items: ReadonlyArray<A>, size: number): Array<ReadonlyArray<A
   return result;
 }
 
-function removeCyclicRelationships(parents: Map<string, ThreadId>): void {
-  const inspected = new Set<string>();
-  for (const threadId of parents.keys()) {
-    const path: string[] = [];
-    const positions = new Map<string, number>();
-    let current: string | undefined = threadId;
-    while (current !== undefined && !inspected.has(current)) {
-      const cycleStart = positions.get(current);
-      if (cycleStart !== undefined) {
-        for (const cyclicThreadId of path.slice(cycleStart)) parents.delete(cyclicThreadId);
-        break;
-      }
-      positions.set(current, path.length);
-      path.push(current);
-      current = parents.get(current);
-    }
-    for (const visited of path) inspected.add(visited);
-  }
-}
-
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const eventSink = yield* EventSink.EventSinkV2;
   const transcriptImports = yield* KeyedLock.make<ThreadId>();
-
-  const readForkMetadata = Effect.gen(function* () {
-    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_threads)`;
-    const hasColumn = (name: string) => columns.some((column) => column.name === name);
-    if (!hasColumn("fork_json") && !hasColumn("parent_thread_id")) {
-      return new Map<string, LegacyForkMetadata>();
-    }
-    const rows = yield* sql<LegacyForkRow>`
-      SELECT thread_id, project_id,
-        ${hasColumn("fork_json") ? sql("fork_json") : sql`NULL`} AS fork_json,
-        ${hasColumn("side_chat") ? sql("side_chat") : sql`NULL`} AS side_chat,
-        ${hasColumn("parent_thread_id") ? sql("parent_thread_id") : sql`NULL`} AS parent_thread_id
-      FROM projection_threads
-    `;
-    const rowsById = new Map(rows.map((row) => [row.thread_id, row]));
-    const origins = new Map<string, OrchestrationV2LegacyForkOrigin>();
-    for (const row of rows) {
-      if (row.fork_json === null) continue;
-      const decoded = decodeLegacyFork(parseJson(row.fork_json));
-      if (Option.isSome(decoded)) origins.set(row.thread_id, decoded.value);
-    }
-    const messageIds = [...origins.values()].flatMap((origin) =>
-      origin.sourceMessageId === null ? [] : [origin.sourceMessageId],
-    );
-    const messageOwners = new Map<string, string>();
-    for (const ids of chunks(messageIds, 500)) {
-      const owners = yield* sql<{ readonly message_id: string; readonly thread_id: string }>`
-        SELECT message_id, thread_id FROM projection_thread_messages WHERE message_id IN ${sql.in(ids)}
-      `;
-      for (const owner of owners) messageOwners.set(owner.message_id, owner.thread_id);
-    }
-    const parents = new Map<string, ThreadId>();
-    for (const [threadId, origin] of origins) {
-      const child = rowsById.get(threadId);
-      const parent = rowsById.get(origin.sourceThreadId);
-      const messageOwner =
-        origin.sourceMessageId === null ? undefined : messageOwners.get(origin.sourceMessageId);
-      if (
-        parent !== undefined &&
-        child?.project_id === parent.project_id &&
-        threadId !== parent.thread_id &&
-        (messageOwner === undefined || messageOwner === parent.thread_id)
-      ) {
-        parents.set(threadId, origin.sourceThreadId);
-      }
-    }
-    removeCyclicRelationships(parents);
-    const filings = new Map<string, ThreadId>();
-    for (const row of rows) {
-      const decoded = decodeThreadId(row.parent_thread_id);
-      if (Option.isNone(decoded)) continue;
-      const parent = rowsById.get(decoded.value);
-      if (
-        parent !== undefined &&
-        row.project_id === parent.project_id &&
-        row.thread_id !== parent.thread_id
-      ) {
-        filings.set(row.thread_id, decoded.value);
-      }
-    }
-    removeCyclicRelationships(filings);
-    const roots = new Map<string, ThreadId>();
-    for (const row of rows) {
-      let current = row.thread_id;
-      const path: string[] = [];
-      while (!roots.has(current)) {
-        path.push(current);
-        const parent = parents.get(current);
-        if (parent === undefined) break;
-        current = parent;
-      }
-      const root = roots.get(current) ?? ThreadId.make(current);
-      for (const visited of path) roots.set(visited, root);
-    }
-    const metadata = new Map<string, LegacyForkMetadata>();
-    for (const row of rows) {
-      const parentThreadId = parents.get(row.thread_id) ?? null;
-      const filedUnderThreadId = filings.get(row.thread_id) ?? null;
-      const legacyFork = origins.get(row.thread_id);
-      metadata.set(row.thread_id, {
-        filedUnderThreadId,
-        ...(legacyFork === undefined ? {} : { legacyFork }),
-        lineage: {
-          parentThreadId,
-          relationshipToParent: parentThreadId === null ? null : "fork",
-          rootThreadId: roots.get(row.thread_id) ?? ThreadId.make(row.thread_id),
-          ...(row.side_chat === 1 && parentThreadId !== null ? { sideChat: true } : {}),
-        },
-      });
-    }
-    return metadata;
-  });
 
   const listMessages = (threadId: ThreadId) =>
     sql<LegacyMessageRow>`
@@ -575,7 +441,6 @@ const make = Effect.gen(function* () {
 
   const reconcileShellsBase = Effect.gen(function* () {
     const now = yield* DateTime.now;
-    const forkMetadata = yield* readForkMetadata;
     const repairRows = yield* sql<LegacyRepairRow>`
       SELECT
         thread.thread_id,
@@ -617,7 +482,6 @@ const make = Effect.gen(function* () {
          OR json_type(projection.payload_json, '$.pullRequests') IS NULL
          OR json_type(projection.payload_json, '$.branchPullRequest') IS NULL
          OR json_type(projection.payload_json, '$.activeOrderKey') IS NULL
-         OR json_type(projection.payload_json, '$.filedUnderThreadId') IS NULL
       ORDER BY thread.created_at ASC, thread.thread_id ASC
     `.pipe(NodeSqliteClient.readOnly);
     let repairedThreadCount = 0;
@@ -625,23 +489,10 @@ const make = Effect.gen(function* () {
       const decoded = decodeStoredThread(row.payload_json);
       if (Option.isNone(decoded)) continue;
       const current = decoded.value;
-      const legacy = importedThread(row, now, forkMetadata.get(row.thread_id));
+      const legacy = importedThread(row, now);
       const legacyPullRequests = legacy.pullRequests ?? [];
       const repaired: OrchestrationV2AppThread = {
         ...current,
-        filedUnderThreadId:
-          current.filedUnderThreadId === undefined
-            ? legacy.filedUnderThreadId
-            : current.filedUnderThreadId,
-        ...(current.legacyFork === undefined && legacy.legacyFork !== undefined
-          ? { legacyFork: legacy.legacyFork }
-          : {}),
-        lineage:
-          current.filedUnderThreadId === undefined &&
-          current.lineage.parentThreadId === null &&
-          current.forkedFrom === null
-            ? legacy.lineage
-            : current.lineage,
         pinnedAt: current.pinnedAt === undefined ? legacy.pinnedAt : current.pinnedAt,
         autoSettleDisabledAt:
           current.autoSettleDisabledAt === undefined
@@ -734,7 +585,7 @@ const make = Effect.gen(function* () {
     let importedThreadCount = repairedThreadCount;
     let importedMessageCount = 0;
     for (const row of rows) {
-      const thread = importedThread(row, now, forkMetadata.get(row.thread_id));
+      const thread = importedThread(row, now);
       const previews = yield* listShellMessages(thread.id);
       const events: Array<OrchestrationV2DomainEvent> = [
         {
