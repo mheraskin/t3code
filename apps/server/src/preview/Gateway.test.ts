@@ -1,6 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - exercises the gateway over real sockets
-// @effect-diagnostics globalDate:off
-// @effect-diagnostics globalFetch:off
+/* oxlint-disable effecttsgo/node-builtin-import -- exercises the gateway over real sockets */
+/* oxlint-disable effecttsgo/global-fetch -- exercises HTTP requests against the live loopback gateway */
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 

@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - raw sockets are needed to relay WebSocket upgrades
-// @effect-diagnostics globalDate:off - token checks run inside Node request callbacks
+/* oxlint-disable effecttsgo/node-builtin-import -- raw sockets are needed to relay WebSocket upgrades */
+/* oxlint-disable effecttsgo/global-date -- token checks run inside Node request callbacks */
 // Loopback dev servers are proxied on this machine's Tailscale addresses at the same port, so
 // HMR and absolute host:port URLs keep working. A port-scoped token becomes a gateway cookie;
 // T3's own cookies are stripped. Only Tailscale addresses bind, never the LAN, and a refused

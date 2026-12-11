@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { beforeEach, vi } from "vite-plus/test";
 import * as DesktopFileTransfer from "./DesktopFileTransfer.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Owns an isolated loopback download fixture.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Owns an isolated loopback download fixture.
 import * as NodeHttp from "node:http";
 
 const mocks = vi.hoisted(() => ({
