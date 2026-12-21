@@ -1149,6 +1149,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
   const persistedProfileOrder = useUiStateStore((store) => store.sidebarProfileOrder);
   const setPersistedProfileOrder = useUiStateStore((store) => store.setSidebarProfileOrder);
+  const persistedHiddenProfileKeys = useUiStateStore((store) => store.sidebarHiddenProfileKeys);
+  const setPersistedHiddenProfileKeys = useUiStateStore(
+    (store) => store.setSidebarHiddenProfileKeys,
+  );
   const threadLastVisitedAtById = useUiStateStore((store) => store.threadLastVisitedAtById);
   const [profileSwitchIndicator, setProfileSwitchIndicator] =
     useState<ProfileSwitchIndicator | null>(null);
@@ -3650,7 +3654,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     [],
   );
 
-  const orderedProfileGroups = orderSidebarProfiles(scopeGroups, persistedProfileOrder);
+  const allOrderedProfileGroups = orderSidebarProfiles(scopeGroups, persistedProfileOrder);
+  const hiddenProfileKeySet = new Set(persistedHiddenProfileKeys);
+  const orderedProfileGroups = allOrderedProfileGroups.filter(
+    (group) => !hiddenProfileKeySet.has(group.projectKey),
+  );
+  const hiddenProfileGroups = allOrderedProfileGroups.filter((group) =>
+    hiddenProfileKeySet.has(group.projectKey),
+  );
   const isAllProfileActive = projectScopeKeys.length === 0;
   const activeProfileKey = projectScopeKeys.length === 1 ? (projectScopeKeys[0] ?? null) : null;
   const activeProfileIndex = isAllProfileActive
@@ -3665,7 +3676,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : -1;
 
   const profileKeyByProjectRef = new Map<string, string>();
-  for (const group of orderedProfileGroups) {
+  for (const group of allOrderedProfileGroups) {
     for (const member of group.memberProjectRefs) {
       profileKeyByProjectRef.set(`${member.environmentId}:${member.projectId}`, group.projectKey);
     }
@@ -3752,6 +3763,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     selectProfile(
       nextIndex === 0 ? null : (orderedProfileGroups[nextIndex - 1]?.projectKey ?? null),
     );
+  });
+
+  const handleRemoveProfile = useStableCallback((projectKey: string) => {
+    setPersistedHiddenProfileKeys([...persistedHiddenProfileKeys, projectKey]);
+    if (activeProfileKey === projectKey) {
+      selectProfile(null);
+    }
+  });
+
+  const handleAddExistingProfile = useStableCallback((projectKey: string) => {
+    setPersistedHiddenProfileKeys(persistedHiddenProfileKeys.filter((key) => key !== projectKey));
+    const nextOrder = [
+      ...orderedProfileGroups.map((group) => group.projectKey).filter((key) => key !== projectKey),
+      projectKey,
+    ];
+    setPersistedProfileOrder(nextOrder);
+    const addedProject =
+      allOrderedProfileGroups.find((group) => group.projectKey === projectKey) ?? null;
+    setProjectScopeKeys([projectKey]);
+    triggerProfileTransition(addedProject, 1);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for thread navigation shortcuts using the current thread list
@@ -4712,12 +4743,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         profiles={
           <SidebarProfilesBar
             profiles={orderedProfileGroups}
+            hiddenProfiles={hiddenProfileGroups}
             activeProfileKey={activeProfileKey}
             isAllActive={isAllProfileActive}
             allHasActivity={allProfilesHaveOtherActivity}
             activityProjectKeys={activityProjectKeys}
             onSelectProfile={selectProfile}
             onReorderProfiles={setPersistedProfileOrder}
+            onRemoveProfile={handleRemoveProfile}
+            onAddExistingProfile={handleAddExistingProfile}
+            onOpenProjectSettings={openProjectSettings}
             onAddProject={openAddProjectCommandPalette}
           />
         }

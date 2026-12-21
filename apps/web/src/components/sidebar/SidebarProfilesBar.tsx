@@ -15,14 +15,15 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type { ProjectIconColor } from "@t3tools/contracts";
-import { useGT } from "gt-react";
-import { LayersIcon, PlusIcon } from "lucide-react";
-import { memo, useEffect, useRef, type CSSProperties } from "react";
+import { T, useGT } from "gt-react";
+import { FolderPlusIcon, LayersIcon, PlusIcon, SettingsIcon, XIcon } from "lucide-react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { deriveProjectIdentity } from "../../projectIdentity";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { cn } from "~/lib/utils";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const ACTIVE_RING_BY_COLOR: Record<ProjectIconColor, string> = {
@@ -88,16 +89,21 @@ const SortableProfileAvatar = memo(function SortableProfileAvatar({
   active,
   hasActivity,
   onSelect,
+  onRemove,
+  onOpenSettings,
 }: {
   readonly project: SidebarProjectSnapshot;
   readonly active: boolean;
   readonly hasActivity: boolean;
   readonly onSelect: (projectKey: string) => void;
+  readonly onRemove: (projectKey: string) => void;
+  readonly onOpenSettings: (project: SidebarProjectSnapshot) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: project.projectKey,
   });
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const activeRing = resolveProfileActiveRing(project);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the keyboard-selected profile visible in a horizontally overflowing strip
@@ -133,6 +139,10 @@ const SortableProfileAvatar = memo(function SortableProfileAvatar({
             data-profile-key={project.projectKey}
             data-profile-active={active ? "true" : undefined}
             onClick={() => onSelect(project.projectKey)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setContextMenuOpen(true);
+            }}
             className={cn(
               "relative inline-flex size-7 shrink-0 cursor-pointer select-none items-center justify-center rounded-md transition-all duration-150 outline-hidden hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               active
@@ -152,12 +162,26 @@ const SortableProfileAvatar = memo(function SortableProfileAvatar({
         }
         label={project.displayName}
       />
+      <Menu open={contextMenuOpen} onOpenChange={setContextMenuOpen}>
+        <MenuPopup anchor={buttonRef} side="top" align="start">
+          <MenuItem onClick={() => onOpenSettings(project)}>
+            <SettingsIcon />
+            <T>Project settings</T>
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem onClick={() => onRemove(project.projectKey)}>
+            <XIcon />
+            <T>Remove from profiles</T>
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
     </div>
   );
 });
 
 export interface SidebarProfilesBarProps {
   readonly profiles: readonly SidebarProjectSnapshot[];
+  readonly hiddenProfiles: readonly SidebarProjectSnapshot[];
   /** Null when viewing "All projects", or the single scoped project key. */
   readonly activeProfileKey: string | null;
   readonly isAllActive: boolean;
@@ -165,17 +189,24 @@ export interface SidebarProfilesBarProps {
   readonly activityProjectKeys: ReadonlySet<string>;
   readonly onSelectProfile: (projectKey: string | null) => void;
   readonly onReorderProfiles: (orderedProjectKeys: readonly string[]) => void;
+  readonly onRemoveProfile: (projectKey: string) => void;
+  readonly onAddExistingProfile: (projectKey: string) => void;
+  readonly onOpenProjectSettings: (project: SidebarProjectSnapshot) => void;
   readonly onAddProject: () => void;
 }
 
 export const SidebarProfilesBar = memo(function SidebarProfilesBar({
   profiles,
+  hiddenProfiles,
   activeProfileKey,
   isAllActive,
   allHasActivity,
   activityProjectKeys,
   onSelectProfile,
   onReorderProfiles,
+  onRemoveProfile,
+  onAddExistingProfile,
+  onOpenProjectSettings,
   onAddProject,
 }: SidebarProfilesBarProps) {
   const gt = useGT();
@@ -185,7 +216,7 @@ export const SidebarProfilesBar = memo(function SidebarProfilesBar({
     }),
   );
 
-  if (profiles.length === 0) return null;
+  if (profiles.length === 0 && hiddenProfiles.length === 0) return null;
 
   const profileKeys = profiles.map((profile) => profile.projectKey);
 
@@ -237,24 +268,56 @@ export const SidebarProfilesBar = memo(function SidebarProfilesBar({
                 active={activeProfileKey === profile.projectKey}
                 hasActivity={activityProjectKeys.has(profile.projectKey)}
                 onSelect={onSelectProfile}
+                onRemove={onRemoveProfile}
+                onOpenSettings={onOpenProjectSettings}
               />
             ))}
           </SortableContext>
         </DndContext>
       </div>
-      <SharedTooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={gt`Add project`}
-            onClick={onAddProject}
-            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <PlusIcon className="size-4" aria-hidden />
-          </button>
-        }
-        label={gt`Add project`}
-      />
+      <Menu>
+        <SharedTooltipTrigger
+          render={
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={gt`Add profile`}
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                />
+              }
+            >
+              <PlusIcon className="size-4" aria-hidden />
+            </MenuTrigger>
+          }
+          label={gt`Add profile`}
+        />
+        <MenuPopup side="top" align="end">
+          {hiddenProfiles.length > 0 ? (
+            <>
+              {hiddenProfiles.map((project) => (
+                <MenuItem
+                  key={project.projectKey}
+                  onClick={() => onAddExistingProfile(project.projectKey)}
+                >
+                  <ProjectFavicon
+                    project={project}
+                    fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
+                    monogramTitle={project.displayName}
+                    className="size-4 shrink-0"
+                  />
+                  <span className="truncate">{project.displayName}</span>
+                </MenuItem>
+              ))}
+              <MenuSeparator />
+            </>
+          ) : null}
+          <MenuItem onClick={onAddProject}>
+            <FolderPlusIcon />
+            <T>Add new project…</T>
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
     </div>
   );
 });
