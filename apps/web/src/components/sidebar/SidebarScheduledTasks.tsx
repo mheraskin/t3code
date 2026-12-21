@@ -20,11 +20,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import type { EnvironmentId, ScheduledTask } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { msg, T, Var } from "gt-react";
+import { T, useGT, Var, type GT } from "gt-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { m } from "../../i18n/messages";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { useScheduledTaskEditorStore } from "../../scheduledTaskEditorStore";
@@ -68,6 +67,7 @@ function useScheduledTasks(): readonly EnvironmentScheduledTask[] {
 }
 
 export function SidebarScheduledTasks() {
+  const gt = useGT();
   const tasks = useScheduledTasks();
   const openNew = useScheduledTaskEditorStore((state) => state.openNew);
   const [expanded, setExpanded] = useLocalStorage(
@@ -78,7 +78,7 @@ export function SidebarScheduledTasks() {
   if (tasks.length === 0) return null;
   const failedCount = tasks.filter(({ task }) => task.lastRunStatus === "failed").length;
   return (
-    <section aria-label={m(msg("Scheduled tasks"))} className="mx-0.5 mb-1">
+    <section aria-label={gt`Scheduled tasks`} className="mx-0.5 mb-1">
       <div className="flex items-center gap-0.5">
         <CollapsibleSectionHeader
           expanded={expanded}
@@ -107,7 +107,7 @@ export function SidebarScheduledTasks() {
                 size="icon-xs"
                 variant="ghost-muted"
                 className="shrink-0"
-                aria-label={m(msg("New scheduled task"))}
+                aria-label={gt`New scheduled task`}
                 onClick={() => openNew()}
               />
             }
@@ -145,6 +145,7 @@ function ScheduledTaskRow({
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const openEdit = useScheduledTaskEditorStore((state) => state.openEdit);
   const { busy, canOperate, act } = useScheduledTaskActions(environmentId, task);
@@ -185,7 +186,7 @@ function ScheduledTaskRow({
             {task.title}
           </span>
           <span className="block truncate text-2xs text-sidebar-muted-foreground">
-            {taskStatusLabel(task, timestampFormat)}
+            {taskStatusLabel(task, timestampFormat, gt)}
           </span>
         </span>
       </SidebarMenuButton>
@@ -203,7 +204,7 @@ function ScheduledTaskRow({
                 type="button"
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={m(msg`Actions for ${{ title: task.title }}`)}
+                aria-label={gt`Actions for ${{ title: task.title }}`}
               />
             }
           >
@@ -249,11 +250,11 @@ function ScheduledTaskRow({
   );
 }
 
-function taskStatusLabel(task: ScheduledTask, timestampFormat: TimestampFormat): ReactNode {
+function taskStatusLabel(task: ScheduledTask, timestampFormat: TimestampFormat, gt: GT): ReactNode {
   const schedule = scheduleLabel(task.schedule, timestampFormat);
-  if (!task.enabled) return m(msg`${{ schedule }} · paused`);
-  if (task.lastRunStatus === "running") return m(msg`${{ schedule }} · running`);
-  if (task.lastRunStatus === "failed") return m(msg`${{ schedule }} · last run failed`);
+  if (!task.enabled) return gt`${{ schedule }} · paused`;
+  if (task.lastRunStatus === "running") return gt`${{ schedule }} · running`;
+  if (task.lastRunStatus === "failed") return gt`${{ schedule }} · last run failed`;
   if (task.schedule.type === "webhook" || task.nextRunAt === null) return schedule;
   return (
     <>

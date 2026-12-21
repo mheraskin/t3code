@@ -1,8 +1,7 @@
 import type { AssetResource, DesktopFileSource, EnvironmentId } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { useGT } from "gt-react";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
-import { m } from "~/i18n/messages";
 import { readLocalApi } from "~/localApi";
 import { toastManager } from "~/components/ui/toast";
 import { saveFileOnDevice } from "./fileTransfer";
@@ -25,6 +24,7 @@ export function workspaceFileTransferSource(
 
 /** Saves and drags original bytes onto the client machine, regardless of their environment. */
 export function useFileTransfer(name: string, source: FileTransferSource | null) {
+  const gt = useGT();
   const refresh = useAssetUrlRefresh(
     source?.kind === "asset" ? source.environmentId : null,
     source?.kind === "asset" ? source.resource : null,
@@ -42,7 +42,7 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
       return { _tag: "bytes", bytes: new Uint8Array(await source.file.arrayBuffer()) };
     }
     const url = await refresh();
-    if (!url) throw new Error(m(msg("Reconnect to the environment and try again.")));
+    if (!url) throw new Error(gt`Reconnect to the environment and try again.`);
     return { _tag: "url", url };
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts an in-flight native drag on unmount
@@ -61,7 +61,7 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
     toastManager.add({
       type: "error",
       title,
-      description: cause instanceof Error ? cause.message : m(msg("Please try again.")),
+      description: cause instanceof Error ? cause.message : gt`Please try again.`,
     });
   };
 
@@ -69,7 +69,7 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
     if (!source || saving) return;
     setSaving(true);
     await saveFileOnDevice(name, read).catch((cause: unknown) =>
-      reportFailure(m(msg("Could not save file")), cause),
+      reportFailure(gt`Could not save file`, cause),
     );
     setSaving(false);
   };
@@ -114,13 +114,13 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
         };
         prepared.current = preparation;
       }
-      const toast = toastManager.add({ type: "loading", title: m(msg("Preparing file to drag…")) });
+      const toast = toastManager.add({ type: "loading", title: gt`Preparing file to drag…` });
       void preparation.promise
         .then(async (id) => {
           if (controller.signal.aborted) {
             toastManager.update(toast, {
               type: "info",
-              title: m(msg("File is ready. Drag it again to copy it.")),
+              title: gt`File is ready. Drag it again to copy it.`,
             });
             return;
           }
@@ -131,7 +131,7 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
         .catch((cause: unknown) => {
           prepared.current = null;
           toastManager.close(toast);
-          reportFailure(m(msg("Could not drag file")), cause);
+          reportFailure(gt`Could not drag file`, cause);
         });
       return;
     }
@@ -147,7 +147,7 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
       event.preventDefault();
       toastManager.add({
         type: "info",
-        title: m(msg("Use Download to save this file on your device.")),
+        title: gt`Use Download to save this file on your device.`,
       });
     }
   };
@@ -168,14 +168,11 @@ export function useFileTransfer(name: string, source: FileTransferSource | null)
         ? { x: bounds.left, y: bounds.bottom }
         : { x: event.clientX, y: event.clientY };
     void readLocalApi()
-      ?.contextMenu.show(
-        [{ id: "download", label: m(msg("Download…")), icon: "download" }],
-        position,
-      )
+      ?.contextMenu.show([{ id: "download", label: gt`Download…`, icon: "download" }], position)
       .then((action) => {
         if (action === "download") void save();
       })
-      .catch((cause: unknown) => reportFailure(m(msg("Could not open file menu")), cause));
+      .catch((cause: unknown) => reportFailure(gt`Could not open file menu`, cause));
   };
 
   return {
