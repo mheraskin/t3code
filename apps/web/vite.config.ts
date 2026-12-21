@@ -1,3 +1,7 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite's build plugin runs outside the Effect runtime.
+import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite's build plugin runs outside the Effect runtime.
+import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -13,6 +17,7 @@ import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
+import { resolveWebIconOverrides } from "../../scripts/lib/brand-assets";
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
@@ -400,6 +405,26 @@ function bootstrapTitlePlugin(): Plugin {
   };
 }
 
+function productionBrandIconsPlugin(): Plugin {
+  const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
+  let outDir = NodePath.resolve(import.meta.dirname, "dist");
+  return {
+    name: "t3code:production-brand-icons",
+    apply: "build",
+    configResolved(config) {
+      outDir = NodePath.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      for (const override of resolveWebIconOverrides("production", outDir)) {
+        NodeFS.copyFileSync(
+          NodePath.join(repoRoot, override.sourceRelativePath),
+          override.targetRelativePath,
+        );
+      }
+    },
+  };
+}
+
 // Allow Tailnet hosts for sharing; Tailscale-controlled DNS prevents attacker rebinding.
 const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .split(",")
@@ -426,6 +451,7 @@ export default defineConfig(({ command, mode }) => {
       desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
       dropUnreferencedAssetsPlugin(),
+      builtDev ? undefined : productionBrandIconsPlugin(),
       wholeCjkFontsOnlyPlugin(),
       builtDev
         ? undefined

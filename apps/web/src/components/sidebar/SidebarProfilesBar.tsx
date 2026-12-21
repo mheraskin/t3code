@@ -14,38 +14,15 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
-import type { ProjectIconColor } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { FolderPlusIcon, LayersIcon, PlusIcon, SettingsIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 
-import { deriveProjectIdentity } from "../../projectIdentity";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { cn } from "~/lib/utils";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-
-const ACTIVE_RING_BY_COLOR: Record<ProjectIconColor, string> = {
-  gray: "ring-zinc-400/90 light:ring-zinc-600/80",
-  red: "ring-rose-400/90 light:ring-rose-500/85",
-  orange: "ring-orange-400/90 light:ring-orange-500/85",
-  amber: "ring-amber-400/90 light:ring-amber-500/85",
-  yellow: "ring-yellow-400/90 light:ring-yellow-500/85",
-  lime: "ring-lime-400/90 light:ring-lime-500/85",
-  green: "ring-green-400/90 light:ring-green-500/85",
-  emerald: "ring-emerald-400/90 light:ring-emerald-500/85",
-  teal: "ring-teal-400/90 light:ring-teal-500/85",
-  cyan: "ring-cyan-400/90 light:ring-cyan-500/85",
-  sky: "ring-sky-400/90 light:ring-sky-500/85",
-  blue: "ring-blue-400/90 light:ring-blue-500/85",
-  indigo: "ring-indigo-400/90 light:ring-indigo-500/85",
-  violet: "ring-violet-400/90 light:ring-violet-500/85",
-  purple: "ring-purple-400/90 light:ring-purple-500/85",
-  fuchsia: "ring-fuchsia-400/90 light:ring-fuchsia-500/85",
-  pink: "ring-pink-400/90 light:ring-pink-500/85",
-  rose: "ring-rose-400/90 light:ring-rose-500/85",
-};
 
 export function orderSidebarProfiles(
   groups: readonly SidebarProjectSnapshot[],
@@ -66,20 +43,20 @@ export function orderSidebarProfiles(
   });
 }
 
-function resolveProfileActiveRing(project: SidebarProjectSnapshot): string {
-  const override = project.projectIcon;
-  const color =
-    override && (override.kind === "monogram" || override.kind === "lucide")
-      ? override.color
-      : deriveProjectIdentity(project.displayName).color;
-  return ACTIVE_RING_BY_COLOR[color] ?? ACTIVE_RING_BY_COLOR.blue;
-}
-
 function ProfileActivityDot() {
   return (
     <span
       aria-hidden
-      className="pointer-events-none absolute -top-0.5 -right-0.5 size-2 rounded-full bg-info ring-2 ring-sidebar"
+      className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-info ring-2 ring-sidebar"
+    />
+  );
+}
+
+function ProfileActiveUnderline() {
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute bottom-0 left-1/2 h-0.5 w-3.5 -translate-x-1/2 rounded-full bg-sidebar-foreground/45"
     />
   );
 }
@@ -104,7 +81,6 @@ const SortableProfileAvatar = memo(function SortableProfileAvatar({
   });
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const activeRing = resolveProfileActiveRing(project);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the keyboard-selected profile visible in a horizontally overflowing strip
   useEffect(() => {
@@ -144,10 +120,8 @@ const SortableProfileAvatar = memo(function SortableProfileAvatar({
               setContextMenuOpen(true);
             }}
             className={cn(
-              "relative inline-flex size-7 shrink-0 cursor-pointer select-none items-center justify-center rounded-md transition-all duration-150 outline-hidden hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              active
-                ? cn("bg-sidebar-row-hover ring-2 ring-inset", activeRing)
-                : "opacity-80 hover:opacity-100",
+              "relative inline-flex size-7 shrink-0 cursor-pointer select-none items-center justify-center rounded-md pb-0.5 transition-all duration-150 outline-hidden hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              active ? "bg-sidebar-row-hover/60 opacity-100" : "opacity-75 hover:opacity-100",
               isDragging && "scale-105 cursor-grabbing opacity-100 shadow-md",
             )}
           >
@@ -158,6 +132,7 @@ const SortableProfileAvatar = memo(function SortableProfileAvatar({
               className="size-4.5 shrink-0"
             />
             {hasActivity && !active ? <ProfileActivityDot /> : null}
+            {active ? <ProfileActiveUnderline /> : null}
           </button>
         }
         label={project.displayName}
@@ -246,14 +221,15 @@ export const SidebarProfilesBar = memo(function SidebarProfilesBar({
             data-profile-active={isAllActive ? "true" : undefined}
             onClick={() => onSelectProfile(null)}
             className={cn(
-              "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-all duration-150 outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md pb-0.5 transition-all duration-150 outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               isAllActive
-                ? "bg-sidebar-row-hover text-sidebar-foreground ring-2 ring-inset ring-sidebar-foreground/35"
+                ? "bg-sidebar-row-hover/60 text-sidebar-foreground"
                 : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
             )}
           >
             <LayersIcon className="size-4" aria-hidden />
             {allHasActivity && !isAllActive ? <ProfileActivityDot /> : null}
+            {isAllActive ? <ProfileActiveUnderline /> : null}
           </button>
         }
         label={gt`All projects`}
