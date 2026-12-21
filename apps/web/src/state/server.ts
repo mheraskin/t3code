@@ -180,7 +180,23 @@ export const primaryServerKeybindingsAtom = createShortcutKeybindingsAtom({
   localEnvironmentIdAtom,
   primaryConfigAtom: primaryServerConfigAtom,
   environmentsAtom: environmentConnectionsAtom,
-}).pipe(Atom.withLabel("web-primary-server-keybindings"));
+}).pipe(
+  // Free plain mod+j for sidebar profile switching and move terminal toggle to Ctrl+Cmd+J.
+  Atom.map((bindings) =>
+    bindings.map((rule) =>
+      rule.command === "terminal.toggle" &&
+      rule.shortcut.key === "j" &&
+      rule.shortcut.modKey &&
+      !rule.shortcut.ctrlKey &&
+      !rule.shortcut.metaKey &&
+      !rule.shortcut.shiftKey &&
+      !rule.shortcut.altKey
+        ? { ...rule, shortcut: { ...rule.shortcut, ctrlKey: true } }
+        : rule,
+    ),
+  ),
+  Atom.withLabel("web-primary-server-keybindings"),
+);
 
 const EMPTY_ENVIRONMENT_THEMES: ReadonlyArray<EnvironmentTheme> = [];
 
