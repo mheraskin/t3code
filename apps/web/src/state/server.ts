@@ -181,19 +181,33 @@ export const primaryServerKeybindingsAtom = createShortcutKeybindingsAtom({
   primaryConfigAtom: primaryServerConfigAtom,
   environmentsAtom: environmentConnectionsAtom,
 }).pipe(
-  // Free plain mod+j for sidebar profile switching and move terminal toggle to Ctrl+Cmd+J.
+  // Free plain mod+j for sidebar profile switching, move terminal toggle to Ctrl+Cmd+J,
+  // and unbind plain Escape from thread.stop so Escape never interrupts a running session.
   Atom.map((bindings) =>
-    bindings.map((rule) =>
-      rule.command === "terminal.toggle" &&
-      rule.shortcut.key === "j" &&
-      rule.shortcut.modKey &&
-      !rule.shortcut.ctrlKey &&
-      !rule.shortcut.metaKey &&
-      !rule.shortcut.shiftKey &&
-      !rule.shortcut.altKey
-        ? { ...rule, shortcut: { ...rule.shortcut, ctrlKey: true } }
-        : rule,
-    ),
+    bindings
+      .filter(
+        (rule) =>
+          !(
+            rule.command === "thread.stop" &&
+            rule.shortcut.key === "escape" &&
+            !rule.shortcut.modKey &&
+            !rule.shortcut.ctrlKey &&
+            !rule.shortcut.metaKey &&
+            !rule.shortcut.shiftKey &&
+            !rule.shortcut.altKey
+          ),
+      )
+      .map((rule) =>
+        rule.command === "terminal.toggle" &&
+        rule.shortcut.key === "j" &&
+        rule.shortcut.modKey &&
+        !rule.shortcut.ctrlKey &&
+        !rule.shortcut.metaKey &&
+        !rule.shortcut.shiftKey &&
+        !rule.shortcut.altKey
+          ? { ...rule, shortcut: { ...rule.shortcut, ctrlKey: true } }
+          : rule,
+      ),
   ),
   Atom.withLabel("web-primary-server-keybindings"),
 );
