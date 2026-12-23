@@ -1,4 +1,6 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { compactModelTag } from "@t3tools/client-runtime/model-traits";
+import { formatSelectedEffort } from "@t3tools/client-runtime/state/thread-execution";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -319,6 +321,24 @@ export function SidebarProviderStack(props: {
       {current}
     </span>
   );
+}
+
+function threadModelLabels(
+  thread: SidebarThreadSummary,
+  providerEntry: SidebarProviderEntry | null,
+) {
+  const model = providerEntry?.models.find(({ slug }) => slug === thread.modelSelection.model);
+  const name = model
+    ? getTriggerDisplayModelName(model, providerEntry?.driverKind)
+    : formatModelSlugName(thread.modelSelection.model);
+  const effort = formatSelectedEffort(
+    thread.modelSelection,
+    model?.capabilities?.optionDescriptors,
+  );
+  return {
+    modelLabel: effort ? `${name} · ${effort}` : name,
+    modelTag: compactModelTag(name, effort),
+  };
 }
 
 function SidebarThreadTooltip({
@@ -1155,12 +1175,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const selectedModel = providerEntry?.models.find(
-    (model) => model.slug === thread.modelSelection.model,
-  );
-  const modelLabel = selectedModel
-    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
-    : formatModelSlugName(thread.modelSelection.model);
+  const { modelLabel, modelTag } = threadModelLabels(thread, providerEntry);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
@@ -1709,7 +1724,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return issueBadge;
       case "agents":
         return (
-          <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
+          <span
+            aria-hidden
+            className="pointer-events-none inline-flex shrink-0 items-center gap-1.5"
+          >
+            <span className="max-w-28 truncate text-secondary-label text-xs tabular-nums">
+              {modelTag}
+            </span>
             {providerIcon}
           </span>
         );
@@ -2473,12 +2494,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const selectedModel = providerEntry?.models.find(
-    (model) => model.slug === thread.modelSelection.model,
-  );
-  const modelLabel = selectedModel
-    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
-    : thread.modelSelection.model;
+  const { modelLabel } = threadModelLabels(thread, providerEntry);
   const runningTerminalIds = useThreadRunningTerminalIds({
     environmentId: thread.environmentId,
     threadId: thread.id,
