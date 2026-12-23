@@ -649,10 +649,14 @@ export function SidebarThreadGroup(props: {
         ) : null}
         <span
           className={cn(
-            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
+            "flex min-w-3 shrink-0 items-center justify-end gap-1.5 text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
             menuOpen && "not-any-pointer-coarse:opacity-0",
           )}
         >
+          <span>
+            {allMembers.length}
+            {props.outline.partial ? "+" : null}
+          </span>
           {status ? (
             <>
               <TopStatusIcon
@@ -661,12 +665,7 @@ export function SidebarThreadGroup(props: {
               />
               <span className="sr-only">{status.label}</span>
             </>
-          ) : (
-            <>
-              {allMembers.length}
-              {props.outline.partial ? "+" : null}
-            </>
-          )}
+          ) : null}
         </span>
       </button>
       <Menu
