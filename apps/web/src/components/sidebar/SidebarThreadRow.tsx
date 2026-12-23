@@ -1,5 +1,4 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
-import { compactModelTag } from "@t3tools/client-runtime/model-traits";
 import { formatSelectedEffort } from "@t3tools/client-runtime/state/thread-execution";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -323,7 +322,7 @@ export function SidebarProviderStack(props: {
   );
 }
 
-function threadModelLabels(
+function threadModelLabel(
   thread: SidebarThreadSummary,
   providerEntry: SidebarProviderEntry | null,
 ) {
@@ -335,10 +334,11 @@ function threadModelLabels(
     thread.modelSelection,
     model?.capabilities?.optionDescriptors,
   );
-  return {
-    modelLabel: effort ? `${name} · ${effort}` : name,
-    modelTag: compactModelTag(name, effort),
-  };
+  if (!effort) return name;
+  // A model missing from the catalog leaves the raw effort id, such as "xhigh".
+  const effortLabel =
+    effort === "xhigh" ? "Extra High" : effort.charAt(0).toUpperCase() + effort.slice(1);
+  return `${name} · ${effortLabel}`;
 }
 
 function SidebarThreadTooltip({
@@ -1175,7 +1175,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const { modelLabel, modelTag } = threadModelLabels(thread, providerEntry);
+  const modelLabel = threadModelLabel(thread, providerEntry);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
@@ -1724,15 +1724,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return issueBadge;
       case "agents":
         return (
-          <span
-            aria-hidden
-            className="pointer-events-none inline-flex shrink-0 items-center gap-1.5"
-          >
-            <span className="max-w-28 truncate text-secondary-label text-xs tabular-nums">
-              {modelTag}
+          <>
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none truncate text-secondary-label text-xs",
+                sidebarRowItemFlexClassName(token, titleStretches),
+              )}
+            >
+              {modelLabel}
             </span>
-            {providerIcon}
-          </span>
+            <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center">
+              {providerIcon}
+            </span>
+          </>
         );
       case "spacer":
         return (
@@ -2494,7 +2499,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const { modelLabel } = threadModelLabels(thread, providerEntry);
+  const modelLabel = threadModelLabel(thread, providerEntry);
   const runningTerminalIds = useThreadRunningTerminalIds({
     environmentId: thread.environmentId,
     threadId: thread.id,
