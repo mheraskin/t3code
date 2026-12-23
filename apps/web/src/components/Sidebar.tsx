@@ -192,7 +192,7 @@ import {
 } from "../threadRoutes";
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import {
   buildDraftActionMenuItems,
   buildGroupMenuItems,
@@ -269,7 +269,9 @@ import {
   outlineSection,
   SidebarThreadGroup,
   useSidebarOutlines,
+  type Outline,
 } from "./sidebar/SidebarThreadGroup";
+import { orderThreadsWithSubgroups, parseThreadGroupName } from "./sidebar/threadGroupHierarchy";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import {
   orderSidebarProfiles,
@@ -615,8 +617,11 @@ function useSidebarThreads(input: {
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const pinnedThreads = orderThreadsWithSubgroups(partition.pinnedThreads);
+  const activeThreads = orderThreadsWithSubgroups(partition.activeThreads);
+  const workingThreads = orderThreadsWithSubgroups(partition.workingThreads);
+  const snoozedThreads = orderThreadsWithSubgroups(partition.snoozedThreads);
+  const { settledThreads } = partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -646,10 +651,11 @@ function useSidebarThreads(input: {
   const {
     settledCount,
     hiddenSettledCount,
-    renderedSettledThreads,
+    renderedSettledThreads: rawRenderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
+  const renderedSettledThreads = orderThreadsWithSubgroups(rawRenderedSettledThreads);
   const projectFolders =
     folderGroups === null
       ? null
@@ -1538,27 +1544,49 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const setThreadGroups = useSetThreadGroups();
-  const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
-    useSidebarOutlines({
-      sections: [
-        ["pinned", pinnedThreads],
-        ["active", projectFolders === null ? activeThreads : []],
-        ["working", workingShelfExpanded ? visibleWorkingThreads : []],
-        ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
-        ["settled", settledShelfExpanded ? renderedSettledThreads : []],
-      ],
-      routeKey: routeRowThreadKey,
-      threadKeys: allOrderedThreadKeys,
-      settledThreads,
-      loadedThreads: threads,
-    });
+  const {
+    outlines,
+    groupOutlines,
+    virtualParentOutlines,
+    groupOutlinesByGroup,
+    toggleOutline,
+    orderedThreadKeys,
+  } = useSidebarOutlines({
+    sections: [
+      ["pinned", pinnedThreads],
+      ["active", projectFolders === null ? activeThreads : []],
+      ["working", workingShelfExpanded ? visibleWorkingThreads : []],
+      ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
+      ["settled", settledShelfExpanded ? renderedSettledThreads : []],
+    ],
+    routeKey: routeRowThreadKey,
+    threadKeys: allOrderedThreadKeys,
+    settledThreads,
+    loadedThreads: threads,
+  });
+  const virtualParentOutlinesById = new Map(
+    [...virtualParentOutlines.values()].map((outline) => [outline.id, outline] as const),
+  );
   const pinnedByGroup = pinnedThreadsByGroup(threads);
-  const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
-    threadGroupPinTargets(
+  const groupPinTargets = (outline: Outline) => {
+    if (outline.subName === null && outline.hasSubgroups) {
+      if (outline.section === "pinned") {
+        return threads.filter(
+          (t) =>
+            t.archivedAt === null &&
+            t.pinnedAt != null &&
+            t.group != null &&
+            parseThreadGroupName(t.group.name).parentKey === outline.parentKey,
+        );
+      }
+      return outline.allMembers;
+    }
+    return threadGroupPinTargets(
       { section: outline.section, groupId: outline.group.id },
       outline.members,
       pinnedByGroup,
     );
+  };
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
@@ -2354,7 +2382,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     })();
   };
   const pinThreadGroup = useStableCallback((outlineId: string) => {
-    const outline = groupOutlines.get(outlineId);
+    const outline = groupOutlines.get(outlineId) ?? virtualParentOutlinesById.get(outlineId);
     if (!outline) return;
     const targets = groupPinTargets(outline);
     if (!checkThreadOperations(targets, undefined, messages)) return;
@@ -2516,6 +2544,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   section,
                   group,
                   ...(outline.collapsed ? { collapsed: true as const } : {}),
+                  ...(outline.parentGroupId ? { parentGroup: outline.parentGroupId } : {}),
+                  ...(outline.parentCollapsed && !outline.active ? { hidden: true as const } : {}),
                 },
               ]
             : []),
@@ -2524,8 +2554,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             key,
             section,
             group,
-            // A collapsed group keeps the open thread's row, so the user can see where they are.
-            ...(outline.collapsed && key !== routeRowThreadKey ? { hidden: true } : {}),
+            // A collapsed group (or collapsed parent) keeps the open thread's row, so the user can see where they are.
+            ...((outline.collapsed || outline.parentCollapsed) && key !== routeRowThreadKey
+              ? { hidden: true }
+              : {}),
           },
         ];
       });
@@ -2563,8 +2595,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return items;
   })();
   // Preserve the list while streamed updates leave order unchanged to retain row memoization.
-  const sidebarListItemsKey = sidebarListItemsFresh
-    .map((item) =>
+  const sidebarListItemsKey = [
+    ...sidebarListItemsFresh.map((item) =>
       item.kind === "marker"
         ? item.marker
         : item.section +
@@ -2572,11 +2604,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           item.key +
           (item.kind === "thread" && item.group
             ? ":" + item.group + (item.hidden ? ":hidden" : "")
-            : item.kind === "group" && item.collapsed
-              ? ":collapsed"
+            : item.kind === "group"
+              ? (item.collapsed ? ":collapsed" : "") + (item.hidden ? ":hidden" : "")
               : ""),
-    )
-    .join("\n");
+    ),
+    ...[...virtualParentOutlines.values()].map(
+      (vp) => `${vp.id}:${vp.collapsed ? "c" : "e"}:${vp.active ? "a" : "i"}`,
+    ),
+  ].join("\n");
   const [sidebarListItemsState, setSidebarListItems] = useState(sidebarListItemsFresh);
   const [sidebarListItemsKeyState, setSidebarListItemsKeyState] = useState(sidebarListItemsKey);
   let sidebarListItems = sidebarListItemsState;
@@ -4289,6 +4324,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             : isCard
                               ? "card"
                               : "slim";
+                        const nestedInSubgroup = outline?.subName != null;
+                        const isLastInOwnOutline =
+                          outline?.collapsed === true ||
+                          outline?.parentCollapsed === true ||
+                          outline?.members.at(-1) === thread;
+                        const lastInGroup =
+                          outline && !nestedInSubgroup && outline.hasSubgroups && !outline.collapsed
+                            ? false
+                            : isLastInOwnOutline;
+                        const lastInParentGroup = nestedInSubgroup
+                          ? isLastInOwnOutline && !outline.hasNextSiblingInParent
+                          : lastInGroup;
                         return (
                           <MemoSortableThreadRow
                             key={threadKey}
@@ -4301,9 +4348,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             thread={thread}
                             variant={rowVariant}
-                            lastInGroup={
-                              outline?.collapsed === true || outline?.members.at(-1) === thread
-                            }
+                            lastInGroup={lastInGroup}
+                            nestedInSubgroup={nestedInSubgroup}
+                            parentContinues={outline?.hasNextSiblingInParent === true}
+                            lastInParentGroup={lastInParentGroup}
                             followsGroupDrag={outline !== undefined && outline === draggedOutline}
                             dragInGroup={
                               dragState?.activeKey === threadKey && !isContextDrag
@@ -4313,7 +4361,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             activeGroup={outline?.active}
                             groupTint={
-                              groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
+                              groupTintEnabled
+                                ? groupIconColor(outline?.parentIcon ?? outline?.group.icon)
+                                : undefined
                             }
                             layout={rowLayout}
                             section={section}
@@ -4426,96 +4476,151 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onFileDropDraft={handleFileDrop}
                         />,
                       ];
+                      const renderGroupHeading = (outline: Outline) => {
+                        const pinTargets = groupPinTargets(outline);
+                        const actionMembers = outline.allMembers;
+                        return (
+                          <SidebarThreadGroup
+                            key={outline.id}
+                            outline={outline}
+                            tint={
+                              groupTintEnabled
+                                ? groupIconColor(outline.parentIcon ?? outline.group.icon)
+                                : undefined
+                            }
+                            canEdit={canOperateThreads(actionMembers)}
+                            canSettle={canOperateThreads(actionMembers, true)}
+                            canPin={
+                              pinTargets.length > 0 &&
+                              pinTargets.every((member) =>
+                                serverConfigs.has(member.environmentId),
+                              ) &&
+                              canOperateThreads(pinTargets)
+                            }
+                            onPin={pinThreadGroup}
+                            contextDrag={isContextDrag}
+                            draggable={
+                              !outline.virtualParent &&
+                              outline.subName === null &&
+                              !outline.hasSubgroups &&
+                              (outline.section === "pinned" || outline.section === "active") &&
+                              optimisticDrop === null
+                            }
+                            timestampFormat={timestampFormat}
+                            onSnooze={(choice) => void snoozeThreads(actionMembers, choice)}
+                            onWake={() => {
+                              if (!checkThreadOperations(actionMembers, true, messages)) return;
+                              for (const member of actionMembers)
+                                attemptUnsnooze(scopeThreadRef(member.environmentId, member.id));
+                            }}
+                            onToggle={() => toggleOutline(outline.collapseKey)}
+                            onSettle={() => {
+                              if (!checkThreadOperations(actionMembers, true, messages)) return;
+                              if (outline.section === "settled") {
+                                for (const member of actionMembers)
+                                  attemptUnsettle(scopeThreadRef(member.environmentId, member.id));
+                              } else {
+                                settleThreads(actionMembers.map(threadShellKey));
+                              }
+                            }}
+                            newThreadDestinations={() =>
+                              threadGroupDestinations({
+                                members: outline.virtualParent
+                                  ? threads.filter(
+                                      (t) =>
+                                        t.group != null &&
+                                        parseThreadGroupName(t.group.name).parentKey ===
+                                          outline.parentKey &&
+                                        t.archivedAt === null,
+                                    )
+                                  : threads.filter(
+                                      (t) =>
+                                        t.group?.id === outline.group.id && t.archivedAt === null,
+                                    ),
+                                projectLabel: (projectRef) => {
+                                  const key =
+                                    `${projectRef.environmentId}:${projectRef.projectId}` as const;
+                                  const project = projectByKey.get(key);
+                                  return project &&
+                                    project.archivedAt == null &&
+                                    connectedEnvironmentIds.includes(projectRef.environmentId) &&
+                                    readEnvironmentThreadGroupsEnabled(projectRef.environmentId) &&
+                                    readEnvironmentScope(
+                                      projectRef.environmentId,
+                                      AuthOrchestrationOperateScope,
+                                    )
+                                    ? (projectDisplayNameByKey.get(key) ?? project.title)
+                                    : null;
+                                },
+                                environmentLabel: (environmentId) =>
+                                  environmentLabelById.get(environmentId) ?? null,
+                              })
+                            }
+                            onNewThread={(projectRef) => {
+                              if (isMobile) setOpenMobile(false);
+                              const targetGroup = outline.virtualParent
+                                ? {
+                                    id: randomUUID(),
+                                    name: outline.group.name,
+                                    ...(outline.group.icon ? { icon: outline.group.icon } : {}),
+                                  }
+                                : outline.group;
+                              void handleNewThread(projectRef, { group: targetGroup });
+                            }}
+                            onNewSubgroup={
+                              outline.subName === null
+                                ? (projectRef) => {
+                                    openThreadGroupDialog({
+                                      kind: "new-subgroup",
+                                      parentName: outline.displayName,
+                                      parentIcon: outline.parentIcon ?? outline.group.icon,
+                                      onCreate: (subGroup) => {
+                                        if (isMobile) setOpenMobile(false);
+                                        void handleNewThread(projectRef, { group: subGroup });
+                                      },
+                                    });
+                                  }
+                                : undefined
+                            }
+                            onEdit={(kind) => {
+                              const members = outline.virtualParent
+                                ? threads.filter(
+                                    (t) =>
+                                      t.group != null &&
+                                      parseThreadGroupName(t.group.name).parentKey ===
+                                        outline.parentKey &&
+                                      t.archivedAt === null,
+                                  )
+                                : threads.filter(
+                                    (t) =>
+                                      t.group?.id === outline.group.id && t.archivedAt === null,
+                                  );
+                              if (checkThreadOperations(members, undefined, messages))
+                                openThreadGroupDialog({
+                                  kind,
+                                  group: outline.group,
+                                  threads: members,
+                                });
+                            }}
+                          />
+                        );
+                      };
+                      const renderedVirtualParents = new Set<string>();
                       for (const item of sidebarListItems) {
                         if (item.kind === "group") {
                           const outline = groupOutlines.get(item.key);
                           if (!outline) continue;
-                          const pinTargets = groupPinTargets(outline);
-                          items.push(
-                            <SidebarThreadGroup
-                              key={outline.id}
-                              outline={outline}
-                              tint={
-                                groupTintEnabled ? groupIconColor(outline.group.icon) : undefined
-                              }
-                              canEdit={canOperateThreads(outline.members)}
-                              canSettle={canOperateThreads(outline.members, true)}
-                              canPin={
-                                pinTargets.length > 0 &&
-                                pinTargets.every((member) =>
-                                  serverConfigs.has(member.environmentId),
-                                ) &&
-                                canOperateThreads(pinTargets)
-                              }
-                              onPin={pinThreadGroup}
-                              contextDrag={isContextDrag}
-                              draggable={
-                                (item.section === "pinned" || item.section === "active") &&
-                                optimisticDrop === null
-                              }
-                              timestampFormat={timestampFormat}
-                              onSnooze={(choice) => void snoozeThreads(outline.members, choice)}
-                              onWake={() => {
-                                if (!checkThreadOperations(outline.members, true, messages)) return;
-                                for (const member of outline.members)
-                                  attemptUnsnooze(scopeThreadRef(member.environmentId, member.id));
-                              }}
-                              onToggle={() => toggleGroup(outline.section, outline.group.id)}
-                              onSettle={() => {
-                                if (!checkThreadOperations(outline.members, true, messages)) return;
-                                if (outline.section === "settled") {
-                                  for (const member of outline.members)
-                                    attemptUnsettle(
-                                      scopeThreadRef(member.environmentId, member.id),
-                                    );
-                                } else {
-                                  settleThreads(outline.members.map(threadShellKey));
-                                }
-                              }}
-                              newThreadDestinations={() =>
-                                threadGroupDestinations({
-                                  members: threads.filter(
-                                    (t) =>
-                                      t.group?.id === outline.group.id && t.archivedAt === null,
-                                  ),
-                                  projectLabel: (projectRef) => {
-                                    const key =
-                                      `${projectRef.environmentId}:${projectRef.projectId}` as const;
-                                    const project = projectByKey.get(key);
-                                    return project &&
-                                      project.archivedAt == null &&
-                                      connectedEnvironmentIds.includes(projectRef.environmentId) &&
-                                      readEnvironmentThreadGroupsEnabled(
-                                        projectRef.environmentId,
-                                      ) &&
-                                      readEnvironmentScope(
-                                        projectRef.environmentId,
-                                        AuthOrchestrationOperateScope,
-                                      )
-                                      ? (projectDisplayNameByKey.get(key) ?? project.title)
-                                      : null;
-                                  },
-                                  environmentLabel: (environmentId) =>
-                                    environmentLabelById.get(environmentId) ?? null,
-                                })
-                              }
-                              onNewThread={(projectRef) => {
-                                if (isMobile) setOpenMobile(false);
-                                void handleNewThread(projectRef, { group: outline.group });
-                              }}
-                              onEdit={(kind) => {
-                                const members = threads.filter(
-                                  (t) => t.group?.id === outline.group.id && t.archivedAt === null,
-                                );
-                                if (checkThreadOperations(members, undefined, messages))
-                                  openThreadGroupDialog({
-                                    kind,
-                                    group: outline.group,
-                                    threads: members,
-                                  });
-                              }}
-                            />,
-                          );
+                          if (outline.subName !== null && outline.parentGroupId === null) {
+                            const virtualParent = virtualParentOutlines.get(
+                              `${outline.section}:${outline.parentKey}`,
+                            );
+                            if (virtualParent && !renderedVirtualParents.has(virtualParent.id)) {
+                              renderedVirtualParents.add(virtualParent.id);
+                              items.push(renderGroupHeading(virtualParent));
+                            }
+                          }
+                          if (item.hidden) continue;
+                          items.push(renderGroupHeading(outline));
                           continue;
                         }
                         if (item.kind === "thread") {

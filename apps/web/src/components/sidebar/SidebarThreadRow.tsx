@@ -883,6 +883,12 @@ type SidebarThreadRowProps = {
   variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
+  /** Outline rows inside a nested subgroup (`Parent / Subgroup`). */
+  nestedInSubgroup?: boolean | undefined;
+  /** Nested subgroup rows: another sibling subgroup follows below, so the outer parent rail continues. */
+  parentContinues?: boolean | undefined;
+  /** Outline rows: controls bottom corner rounding on the tinted group backdrop. */
+  lastInParentGroup?: boolean | undefined;
   /** The heading of this row's group is being dragged, and the row moves with it. */
   followsGroupDrag?: boolean | undefined;
   /** While this row is dragged: whether the drop puts it in a group. Null when it is not dragged. */
@@ -1908,7 +1914,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
           // A dragged row sits at the depth the drop gives it.
-          (props.dragInGroup ?? outline) && "ps-5",
+          (props.dragInGroup ?? outline) && (props.nestedInSubgroup ? "ps-9" : "ps-5"),
           outline && "relative",
           // A thread dragged on its own can land in another group, so it drops its tint.
           outline &&
@@ -1916,28 +1922,55 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             props.dragInGroup == null &&
             cn(
               "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
-              props.lastInGroup && "before:rounded-b-md",
+              (props.lastInParentGroup ?? props.lastInGroup) && "before:rounded-b-md",
               projectIconTintClassName(props.groupTint),
             ),
         )}
       >
         {outline && props.dragInGroup !== false ? (
-          // One opacity group: the rail and the branch share pixels where they meet, and two
-          // translucent lines add up there. It ends at the row surface.
-          <span
-            aria-hidden
-            className={cn(
-              "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
-              "text-sidebar-foreground",
-              props.activeGroup ? "opacity-40" : "opacity-20",
-            )}
-          >
-            {props.lastInGroup ? null : (
-              <span className="absolute inset-y-0 start-0 w-px bg-current" />
-            )}
-            {/* Meets the middle of the title line at any interface font size. */}
-            <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
-          </span>
+          props.nestedInSubgroup ? (
+            <>
+              {props.parentContinues ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "pointer-events-none absolute start-3 -top-px bottom-0 w-px bg-sidebar-foreground",
+                    props.activeGroup ? "opacity-40" : "opacity-20",
+                  )}
+                />
+              ) : null}
+              <span
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute start-7 -top-px bottom-0 w-2",
+                  "text-sidebar-foreground",
+                  props.activeGroup ? "opacity-40" : "opacity-20",
+                )}
+              >
+                {props.lastInGroup ? null : (
+                  <span className="absolute inset-y-0 start-0 w-px bg-current" />
+                )}
+                <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+              </span>
+            </>
+          ) : (
+            // One opacity group: the rail and the branch share pixels where they meet, and two
+            // translucent lines add up there. It ends at the row surface.
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
+                "text-sidebar-foreground",
+                props.activeGroup ? "opacity-40" : "opacity-20",
+              )}
+            >
+              {props.lastInGroup ? null : (
+                <span className="absolute inset-y-0 start-0 w-px bg-current" />
+              )}
+              {/* Meets the middle of the title line at any interface font size. */}
+              <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+            </span>
+          )
         ) : null}
         <ThreadHoverCardTrigger
           card={detailsTooltip}

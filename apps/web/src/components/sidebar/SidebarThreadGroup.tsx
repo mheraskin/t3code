@@ -34,6 +34,7 @@ import {
   ChevronDownIcon,
   CircleCheckIcon,
   EllipsisIcon,
+  FolderPlusIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -45,6 +46,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { ThreadGroupIcon } from "../ProjectFavicon";
 import { projectIconTintClassName } from "../../projectIconColors";
+import { parseThreadGroupName } from "./threadGroupHierarchy";
 import {
   animateSidebarLayoutChanges,
   resolveThreadLastVisitedAt,
@@ -75,10 +77,23 @@ import {
 } from "../ui/menu";
 
 type Thread = EnvironmentThreadShell;
-interface Outline {
+export interface Outline {
   readonly id: string;
   readonly group: ThreadGroup;
   readonly members: readonly Thread[];
+  /** Direct members plus any nested subgroup members in this section. */
+  readonly allMembers: readonly Thread[];
+  /** Visible heading label: parent name for top-level groups, child name for subgroups. */
+  readonly displayName: string;
+  readonly parentKey: string;
+  readonly subName: string | null;
+  readonly parentGroupId: string | null;
+  readonly parentCollapsed: boolean;
+  readonly hasSubgroups: boolean;
+  readonly hasNextSiblingInParent: boolean;
+  readonly parentIcon: ThreadGroup["icon"] | undefined;
+  readonly virtualParent?: true;
+  readonly collapseKey: string;
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
   readonly section: SidebarSection;
@@ -129,18 +144,28 @@ export const outlineGroupId = (rowId: string) => /^group:[a-z]+:(.+)$/.exec(rowI
 /** The section a heading's row id lists in. */
 export const outlineSection = (rowId: string) => /^group:([a-z]+):/.exec(rowId)?.[1];
 
-// Snoozed and Settled hold threads set aside, so their groups start collapsed.
-const startsCollapsed = (section: SidebarSection) => section === "snoozed" || section === "settled";
+// Snoozed, Settled, and nested subgroups start collapsed.
+const startsCollapsed = (section: SidebarSection, isSubgroup = false) =>
+  isSubgroup || section === "snoozed" || section === "settled";
 
 // A saved key is a group toggled away from how its section starts. Pinned and Active cannot
 // list the same group together, so sharing the bare group id preserves the state across
 // pin/unpin and keeps existing saved entries working. Parked shelves keep section-scoped keys
 // so toggling there never collapses or expands the same group above the viewport.
-function collapseKey(section: SidebarSection, groupId: string) {
-  return startsCollapsed(section) ? `${section}:${groupId}` : groupId;
+function collapseKey(
+  section: SidebarSection,
+  groupId: string,
+  kind: "group" | "subgroup" | "virtual-parent" = "group",
+) {
+  const parked = section === "snoozed" || section === "settled";
+  if (kind === "subgroup") return parked ? `sub:${section}:${groupId}` : `sub:${groupId}`;
+  if (kind === "virtual-parent")
+    return parked ? `vparent:${section}:${groupId}` : `vparent:${groupId}`;
+  return parked ? `${section}:${groupId}` : groupId;
 }
 
-// One outline for each group in each section. `toggled` holds collapse keys.
+// One outline for each group in each section, plus virtual parent headings when a parent has
+// subgroups without direct top-level threads in that section. `toggled` holds collapse keys.
 function sidebarOutlines(
   sections: ReadonlyArray<readonly [SidebarSection, readonly Thread[]]>,
   toggled: ReadonlySet<string>,
@@ -149,37 +174,182 @@ function sidebarOutlines(
   loadedThreads: readonly Thread[],
 ) {
   const result = new Map<string, Outline>();
+  const virtualParents = new Map<string, Outline>();
   const settledGroups = threadGroups(settledThreads);
   // A group's icon lives on its members; the first that has one shows in every section.
   const groupIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
+  const parentIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
+  const parentNames = new Map<string, string>();
   for (const thread of loadedThreads) {
-    if (thread.group?.icon && !groupIcons.has(thread.group.id))
-      groupIcons.set(thread.group.id, thread.group.icon);
-  }
-  for (const [section, threads] of sections) {
-    for (const [groupId, members] of threadGroups(threads)) {
-      const keys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
-      const id = `group:${section}:${groupId}`;
-      const group = members[0]!.group!;
-      const icon = groupIcons.get(groupId);
-      const outline = {
-        id,
-        group: icon ? { ...group, icon } : group,
-        section,
-        members,
-        partial:
-          section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
-        active: activeKey !== null && keys.includes(activeKey),
-        collapsed: toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section),
-        sharedWakeAt:
-          section === "snoozed" && members.every((t) => t.snoozedUntil === members[0]!.snoozedUntil)
-            ? (members[0]!.snoozedUntil ?? null)
-            : null,
-      };
-      for (const key of keys) result.set(key, outline);
+    if (!thread.group) continue;
+    const parsed = parseThreadGroupName(thread.group.name);
+    if (parsed.subName === null && !parentNames.has(parsed.parentKey)) {
+      parentNames.set(parsed.parentKey, parsed.parentName);
+    }
+    if (thread.group.icon) {
+      if (!groupIcons.has(thread.group.id)) groupIcons.set(thread.group.id, thread.group.icon);
+      if (parsed.subName === null && !parentIcons.has(parsed.parentKey)) {
+        parentIcons.set(parsed.parentKey, thread.group.icon);
+      }
     }
   }
-  return result;
+  for (const [section, threads] of sections) {
+    const entries = [...threadGroups(threads).entries()].map(([groupId, members]) => {
+      const group = members[0]!.group!;
+      const parsed = parseThreadGroupName(group.name);
+      return { groupId, members, group, parsed };
+    });
+
+    const directByParent = new Map<string, (typeof entries)[number]>();
+    const subgroupsByParent = new Map<string, (typeof entries)[number][]>();
+    for (const entry of entries) {
+      if (entry.parsed.subName === null) {
+        if (!directByParent.has(entry.parsed.parentKey)) {
+          directByParent.set(entry.parsed.parentKey, entry);
+        }
+      } else {
+        const list = subgroupsByParent.get(entry.parsed.parentKey);
+        if (list) list.push(entry);
+        else subgroupsByParent.set(entry.parsed.parentKey, [entry]);
+      }
+    }
+
+    const parentMetaByKey = new Map<
+      string,
+      {
+        readonly collapsed: boolean;
+        readonly parentGroupId: string | null;
+        readonly parentIcon: ThreadGroup["icon"] | undefined;
+      }
+    >();
+
+    // Build top-level parent outlines (real and virtual) first so subgroups can reference them.
+    for (const entry of entries) {
+      if (entry.parsed.subName !== null) continue;
+      const { groupId, members, group, parsed } = entry;
+      const subgroups = subgroupsByParent.get(parsed.parentKey) ?? [];
+      const allMembers = [...members, ...subgroups.flatMap((sub) => sub.members)];
+      const allKeys = allMembers.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
+      const directKeys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
+      const icon = groupIcons.get(groupId) ?? parentIcons.get(parsed.parentKey);
+      const cKey = collapseKey(section, groupId, "group");
+      const collapsed = toggled.has(cKey) !== startsCollapsed(section, false);
+      const outline: Outline = {
+        id: `group:${section}:${groupId}`,
+        group: icon ? { ...group, icon } : group,
+        members,
+        allMembers,
+        displayName: parsed.parentName,
+        parentKey: parsed.parentKey,
+        subName: null,
+        parentGroupId: null,
+        parentCollapsed: false,
+        hasSubgroups: subgroups.length > 0,
+        hasNextSiblingInParent: false,
+        parentIcon: icon,
+        collapseKey: cKey,
+        partial:
+          section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
+        section,
+        active: activeKey !== null && allKeys.includes(activeKey),
+        collapsed,
+        sharedWakeAt:
+          section === "snoozed" &&
+          allMembers.every((t) => t.snoozedUntil === allMembers[0]!.snoozedUntil)
+            ? (allMembers[0]!.snoozedUntil ?? null)
+            : null,
+      };
+      parentMetaByKey.set(parsed.parentKey, {
+        collapsed,
+        parentGroupId: groupId,
+        parentIcon: icon,
+      });
+      for (const key of directKeys) result.set(key, outline);
+    }
+
+    for (const [parentKey, subgroups] of subgroupsByParent) {
+      let parentMeta = parentMetaByKey.get(parentKey);
+      if (!parentMeta) {
+        const allMembers = subgroups.flatMap((sub) => sub.members);
+        const allKeys = allMembers.map((t) =>
+          scopedThreadKey(scopeThreadRef(t.environmentId, t.id)),
+        );
+        const firstSub = subgroups[0]!;
+        const parentName = parentNames.get(parentKey) ?? firstSub.parsed.parentName;
+        const icon = parentIcons.get(parentKey) ?? groupIcons.get(firstSub.groupId);
+        const cKey = collapseKey(section, parentKey, "virtual-parent");
+        const collapsed = toggled.has(cKey) !== startsCollapsed(section, false);
+        const virtualOutline: Outline = {
+          id: `vgroup:${section}:${parentKey}`,
+          group: { id: `vparent:${parentKey}`, name: parentName, ...(icon ? { icon } : {}) },
+          members: allMembers,
+          allMembers,
+          displayName: parentName,
+          parentKey,
+          subName: null,
+          parentGroupId: null,
+          parentCollapsed: false,
+          hasSubgroups: true,
+          hasNextSiblingInParent: false,
+          parentIcon: icon,
+          virtualParent: true,
+          collapseKey: cKey,
+          partial: subgroups.some(
+            (sub) =>
+              section === "settled" &&
+              (settledGroups.get(sub.groupId)?.length ?? 0) > sub.members.length,
+          ),
+          section,
+          active: activeKey !== null && allKeys.includes(activeKey),
+          collapsed,
+          sharedWakeAt:
+            section === "snoozed" &&
+            allMembers.every((t) => t.snoozedUntil === allMembers[0]!.snoozedUntil)
+              ? (allMembers[0]!.snoozedUntil ?? null)
+              : null,
+        };
+        virtualParents.set(`${section}:${parentKey}`, virtualOutline);
+        parentMeta = { collapsed, parentGroupId: null, parentIcon: icon };
+        parentMetaByKey.set(parentKey, parentMeta);
+      }
+
+      for (let index = 0; index < subgroups.length; index += 1) {
+        const sub = subgroups[index]!;
+        const keys = sub.members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
+        const icon = groupIcons.get(sub.groupId);
+        const cKey = collapseKey(section, sub.groupId, "subgroup");
+        const collapsed = toggled.has(cKey) !== startsCollapsed(section, true);
+        const outline: Outline = {
+          id: `group:${section}:${sub.groupId}`,
+          group: icon ? { ...sub.group, icon } : sub.group,
+          members: sub.members,
+          allMembers: sub.members,
+          displayName: sub.parsed.subName!,
+          parentKey,
+          subName: sub.parsed.subName!,
+          parentGroupId: parentMeta.parentGroupId,
+          parentCollapsed: parentMeta.collapsed,
+          hasSubgroups: false,
+          hasNextSiblingInParent: index < subgroups.length - 1,
+          parentIcon: parentMeta.parentIcon,
+          collapseKey: cKey,
+          partial:
+            section === "settled" &&
+            (settledGroups.get(sub.groupId)?.length ?? 0) > sub.members.length,
+          section,
+          active: activeKey !== null && keys.includes(activeKey),
+          collapsed,
+          sharedWakeAt:
+            section === "snoozed" &&
+            sub.members.every((t) => t.snoozedUntil === sub.members[0]!.snoozedUntil)
+              ? (sub.members[0]!.snoozedUntil ?? null)
+              : null,
+        };
+        for (const key of keys) result.set(key, outline);
+      }
+    }
+  }
+  return { outlines: result, virtualParents };
 }
 
 const COLLAPSED_GROUPS_KEY = "t3code:sidebar:collapsed-groups";
@@ -208,8 +378,7 @@ export function useSidebarOutlines(input: {
     NO_COLLAPSED_GROUPS,
     CollapsedGroupIds,
   );
-  const toggleGroup = (section: SidebarSection, groupId: string) => {
-    const key = collapseKey(section, groupId);
+  const toggleOutline = (key: string) => {
     // The list can hide a group's threads, so ids it does not show stay saved. The cap bounds storage.
     setStored((ids) =>
       ids.includes(key)
@@ -217,7 +386,10 @@ export function useSidebarOutlines(input: {
         : [...ids, key].slice(-MAX_COLLAPSED_GROUPS),
     );
   };
-  const outlines = sidebarOutlines(
+  const toggleGroup = (section: SidebarSection, groupId: string) => {
+    toggleOutline(collapseKey(section, groupId, "group"));
+  };
+  const { outlines, virtualParents } = sidebarOutlines(
     input.sections,
     new Set(stored),
     routeKey,
@@ -229,15 +401,20 @@ export function useSidebarOutlines(input: {
     outlines,
     /** By heading row id. */
     groupOutlines: new Map([...outlines.values()].map((outline) => [outline.id, outline])),
+    /** By `${section}:${parentKey}` when subgroups have no direct top-level threads in that section. */
+    virtualParentOutlines: virtualParents,
     /** By group id. A group with rows in two sections has two outlines; either names it. */
     groupOutlinesByGroup: new Map(
       [...outlines.values()].map((outline) => [outline.group.id, outline]),
     ),
     toggleGroup,
+    toggleOutline,
     // A collapsed group still shows the open thread's row, so settling it finds the thread after it.
-    orderedThreadKeys: threadKeys.filter(
-      (key) => key === routeKey || !outlines.get(key)?.collapsed,
-    ),
+    orderedThreadKeys: threadKeys.filter((key) => {
+      if (key === routeKey) return true;
+      const outline = outlines.get(key);
+      return !outline?.collapsed && !outline?.parentCollapsed;
+    }),
   };
 }
 
@@ -261,16 +438,29 @@ export function SidebarThreadGroup(props: {
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
+  onNewSubgroup?: ((projectRef: ScopedProjectRef) => void) | undefined;
   tint: ProjectIconColor | undefined;
 }) {
   const gt = useGT();
-  const { group, active, collapsed, members, id, section } = props.outline;
+  const {
+    group,
+    active,
+    collapsed,
+    members,
+    allMembers,
+    displayName,
+    subName,
+    hasNextSiblingInParent,
+    id,
+    section,
+  } = props.outline;
+  const nested = subName !== null;
   const settled = section === "settled";
   const snoozed = section === "snoozed";
   const m = useMessages();
   const [presets, setPresets] = useState<readonly SnoozePreset[]>([]);
   const [destinations, setDestinations] = useState<readonly ThreadGroupDestination[]>([]);
-  const { environmentId } = members[0]!;
+  const { environmentId } = allMembers[0]!;
   const [menuOpen, setMenuOpen] = useState(false);
   // Right click opens the menu at the pointer; the ⋯ button opens it under the button.
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null);
@@ -282,7 +472,7 @@ export function SidebarThreadGroup(props: {
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
   let snoozeGateEdgeAt: number | null = null;
   if (menuOpen && !snoozed) {
-    for (const member of members) {
+    for (const member of allMembers) {
       const messageAt = Date.parse(member.latestUserMessageAt ?? "");
       if (Number.isNaN(messageAt)) continue;
       if (!hasQueuedTurnStart(member, { now: member.latestUserMessageAt ?? "" })) continue;
@@ -314,12 +504,12 @@ export function SidebarThreadGroup(props: {
     collapsed ? state.threadLastVisitedAtById : null,
   );
   const headingStatus = localLastVisitedAtById
-    ? resolveHeadingStatus(members, localLastVisitedAtById)
+    ? resolveHeadingStatus(allMembers, localLastVisitedAtById)
     : null;
   const status = headingStatus
     ? resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false })
     : null;
-  const pullRequestCount = threadGroupPullRequestCount(members);
+  const pullRequestCount = threadGroupPullRequestCount(allMembers);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({
     id,
@@ -329,6 +519,9 @@ export function SidebarThreadGroup(props: {
   const [cutOffName, setCutOffName] = useState<string | null>(null);
   const dragging = isDragging && !props.contextDrag;
   const offset = dragging ? (transform?.y ?? 0) : null;
+  const closesTintBottom = nested
+    ? !hasNextSiblingInParent && collapsed && !active
+    : collapsed && !active;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the lifted heading's offset to its member rows, so they move in the same frame
   useLayoutEffect(() => {
     const keys = new Set(
@@ -348,11 +541,13 @@ export function SidebarThreadGroup(props: {
       ref={setNodeRef}
       // The gap above is padding: the drag preview sums row heights and ignores margins.
       className={cn(
-        "group/thread-group relative flex h-9 shrink-0 list-none items-center pt-1",
+        "group/thread-group relative flex shrink-0 list-none items-center",
+        nested ? "h-8 ps-5" : "h-9 pt-1",
         props.tint &&
           cn(
-            "isolate before:absolute before:inset-x-0 before:top-1 before:bottom-0 before:-z-10 before:rounded-t-md",
-            collapsed && "before:rounded-b-md",
+            "isolate before:absolute before:inset-x-0 before:bottom-0 before:-z-10",
+            nested ? "before:-top-px" : "before:top-1 before:rounded-t-md",
+            closesTintBottom && "before:rounded-b-md",
             projectIconTintClassName(props.tint),
           ),
         dragging && "z-20 rounded-md bg-sidebar shadow-lg",
@@ -380,6 +575,20 @@ export function SidebarThreadGroup(props: {
         setMenuOpen(true);
       }}
     >
+      {nested ? (
+        <span
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute start-3 -top-px bottom-0 w-2 text-sidebar-foreground",
+            active ? "opacity-40" : "opacity-20",
+          )}
+        >
+          {hasNextSiblingInParent ? (
+            <span className="absolute inset-y-0 start-0 w-px bg-current" />
+          ) : null}
+          <span className="absolute start-0 top-0 h-[calc(--spacing(4)+1px)] w-full rounded-es border-s border-b border-current" />
+        </span>
+      ) : null}
       <button
         type="button"
         data-sidebar-row={id}
@@ -390,7 +599,8 @@ export function SidebarThreadGroup(props: {
         onClick={props.onToggle}
         className={cn(
           // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 pe-2.5 any-pointer-coarse:pe-9 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center rounded-md pe-2.5 any-pointer-coarse:pe-9 text-left font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          nested ? "gap-1.5 ps-2 text-xs" : "gap-2 ps-1.5 text-sm",
           active
             ? "text-sidebar-foreground"
             : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
@@ -399,25 +609,30 @@ export function SidebarThreadGroup(props: {
         <ChevronDownIcon
           className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
         />
-        {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
+        {group.icon ? (
+          <ThreadGroupIcon
+            icon={group.icon}
+            className={cn("shrink-0", nested ? "size-3.5" : "size-4")}
+          />
+        ) : null}
         <SharedTooltipTrigger
           render={
             <span
               ref={(name) => {
                 if (name === null) return;
                 return observeResize(name, () =>
-                  setCutOffName(name.scrollWidth > name.clientWidth ? group.name : null),
+                  setCutOffName(name.scrollWidth > name.clientWidth ? displayName : null),
                 );
               }}
               className="min-w-0 flex-1 truncate"
-              dir={textDirection(group.name)}
+              dir={textDirection(displayName)}
             />
           }
           label={group.name}
           align="start"
-          disabled={cutOffName !== group.name || isDragging || menuOpen}
+          disabled={cutOffName !== displayName || isDragging || menuOpen}
         >
-          {group.name}
+          {displayName}
         </SharedTooltipTrigger>
         {sharedWake ? (
           <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-info-foreground">
@@ -448,7 +663,7 @@ export function SidebarThreadGroup(props: {
             </>
           ) : (
             <>
-              {members.length}
+              {allMembers.length}
               {props.outline.partial ? "+" : null}
             </>
           )}
@@ -467,7 +682,8 @@ export function SidebarThreadGroup(props: {
         {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
         <span
           className={cn(
-            "absolute top-1 right-0.5 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+            "absolute right-0.5 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+            nested ? "top-0" : "top-1",
             menuOpen && "opacity-100",
           )}
         >
@@ -526,6 +742,40 @@ export function SidebarThreadGroup(props: {
               <T>New thread in group</T>
             </MenuItem>
           )}
+          {!nested && props.onNewSubgroup ? (
+            destinations.length > 1 ? (
+              <MenuSub>
+                <MenuSubTrigger>
+                  <FolderPlusIcon />
+                  <T>New subgroup…</T>
+                </MenuSubTrigger>
+                <MenuSubPopup>
+                  {destinations.map(({ projectRef, projectLabel, environmentLabel }) => (
+                    <MenuItem
+                      key={`${projectRef.environmentId}:${projectRef.projectId}`}
+                      onClick={() => props.onNewSubgroup?.(projectRef)}
+                    >
+                      {projectLabel}
+                      {environmentLabel ? (
+                        <MenuItemDetail>{environmentLabel}</MenuItemDetail>
+                      ) : null}
+                    </MenuItem>
+                  ))}
+                </MenuSubPopup>
+              </MenuSub>
+            ) : (
+              <MenuItem
+                disabled={destinations.length === 0}
+                onClick={() => {
+                  const [destination] = destinations;
+                  if (destination) props.onNewSubgroup?.(destination.projectRef);
+                }}
+              >
+                <FolderPlusIcon />
+                <T>New subgroup…</T>
+              </MenuItem>
+            )
+          ) : null}
           <MenuSeparator />
           {threadGroupPinnable(section) ? (
             <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
@@ -546,7 +796,7 @@ export function SidebarThreadGroup(props: {
             <MenuSub>
               <MenuSubTrigger
                 disabled={
-                  !props.canSettle || !members.every((t) => canSnooze(t, { now: snoozeGateNow }))
+                  !props.canSettle || !allMembers.every((t) => canSnooze(t, { now: snoozeGateNow }))
                 }
               >
                 <ClockIcon />
