@@ -704,6 +704,10 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    pinnedThreads,
+    activeThreads,
+    workingThreads,
+    snoozedThreads,
     workingShelfEnabled,
     threads,
     searchableThreads:
