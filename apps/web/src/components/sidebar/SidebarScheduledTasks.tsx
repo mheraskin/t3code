@@ -16,9 +16,11 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
-import type { EnvironmentId, ScheduledTask } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { T, useGT, Var, type GT } from "gt-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";

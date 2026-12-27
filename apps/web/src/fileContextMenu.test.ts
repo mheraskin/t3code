@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource } from "gt-react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -36,6 +36,7 @@ vi.mock("./state/filesystem", () => ({
 vi.mock("./state/use-atom-query-runner", () => ({
   useAtomQueryRunner: () => vi.fn(),
 }));
+vi.mock("./components/files/useFileCopy", () => ({ useFileCopy: () => null }));
 vi.mock("./editorMenuIcons", () => ({ useEditorMenuIcons: () => new Map() }));
 vi.mock("./state/use-atom-command", () => ({ useAtomCommand: () => state.openInEditor }));
 vi.mock(import("./remoteOpen"), async (original) => ({

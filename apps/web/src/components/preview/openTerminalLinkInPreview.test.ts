@@ -1,6 +1,7 @@
-import type { PreviewSessionSnapshot, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
@@ -13,6 +14,7 @@ vi.mock("~/previewStateStore", () => ({
 }));
 
 vi.mock("~/rightPanelStore", () => ({
+  startPanelOpen: () => (open: () => void) => open(),
   useRightPanelStore: {
     getState: () => ({ openBrowser: vi.fn() }),
   },

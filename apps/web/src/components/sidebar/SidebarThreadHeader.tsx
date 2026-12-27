@@ -11,12 +11,18 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useStore } from "zustand";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
+import {
+  activeSearchResultIndex,
+  searchResultElementId,
+  type SearchHighlight,
+} from "./SidebarSearchResults";
 
 export interface SidebarThreadHeaderActionsProps {
   /** Lands on the button group so a popup can anchor to it. */
@@ -87,8 +93,9 @@ export interface SidebarThreadSearchBarProps {
   onSearchFocus: () => void;
   onSearchBlur: (event: ReactFocusEvent<HTMLDivElement>) => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
-  searchResultCount: number;
-  activeSearchResultIndex: number;
+  isSearching: boolean;
+  searchResultKeys: ReadonlyArray<string>;
+  searchHighlight: SearchHighlight;
   /** Clears the query and gives the row back to the header controls. */
   onClose: () => void;
 }
@@ -100,41 +107,28 @@ export function SidebarThreadSearchBar({
   onSearchFocus,
   onSearchBlur,
   onSearchKeyDown,
-  searchResultCount,
-  activeSearchResultIndex,
+  isSearching,
+  searchResultKeys,
+  searchHighlight,
   onClose,
 }: SidebarThreadSearchBarProps) {
   const gt = useGT();
-  const resultsVisible = searchResultCount > 0;
-  // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
-  const activeResultExists =
-    activeSearchResultIndex >= 0 && activeSearchResultIndex < searchResultCount;
   return (
     <div
       className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md bg-sidebar-row-hover px-2 py-1.5 text-sm font-medium text-sidebar-foreground"
       onBlur={onSearchBlur}
     >
       <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
-      <SidebarInput
-        ref={searchInputRef}
-        nativeInput
+      <SidebarSearchInput
+        inputRef={searchInputRef}
         autoFocus
-        type="search"
-        dir={textDirection(searchQuery) ?? "auto"}
-        value={searchQuery}
-        onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+        query={searchQuery}
+        onQueryChange={onSearchQueryChange}
         onFocus={onSearchFocus}
         onKeyDown={onSearchKeyDown}
-        placeholder={gt({ context: "search field placeholder" })`Search`}
-        aria-label={gt`Search threads`}
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={resultsVisible}
-        aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
-        aria-activedescendant={
-          activeResultExists ? `sidebar-thread-search-result-${activeSearchResultIndex}` : undefined
-        }
-        className="min-w-0 flex-1"
+        isSearching={isSearching}
+        resultKeys={searchResultKeys}
+        highlight={searchHighlight}
       />
       <Button
         type="button"
@@ -149,6 +143,52 @@ export function SidebarThreadSearchBar({
         <XIcon className="size-3" />
       </Button>
     </div>
+  );
+}
+
+/** The part of the header that follows the highlighted result. */
+function SidebarSearchInput({
+  inputRef,
+  autoFocus,
+  ...props
+}: {
+  inputRef: RefObject<HTMLInputElement | null>;
+  autoFocus?: boolean;
+  query: string;
+  onQueryChange: (value: string) => void;
+  onFocus: () => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+  isSearching: boolean;
+  resultKeys: ReadonlyArray<string>;
+  highlight: SearchHighlight;
+}) {
+  const gt = useGT();
+  const activeIndex = useStore(props.highlight, ({ key }) =>
+    activeSearchResultIndex(props.resultKeys, key, !props.isSearching),
+  );
+  const resultsVisible = props.resultKeys.length > 0;
+  return (
+    <SidebarInput
+      ref={inputRef}
+      nativeInput
+      autoFocus={autoFocus}
+      type="search"
+      dir={textDirection(props.query) ?? "auto"}
+      value={props.query}
+      onChange={(event) => props.onQueryChange(event.currentTarget.value)}
+      onFocus={props.onFocus}
+      onKeyDown={props.onKeyDown}
+      placeholder={gt({ context: "search field placeholder" })`Search`}
+      aria-label={gt`Search threads`}
+      role="combobox"
+      aria-autocomplete="list"
+      aria-expanded={resultsVisible}
+      aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
+      aria-activedescendant={
+        resultsVisible && activeIndex >= 0 ? searchResultElementId(activeIndex) : undefined
+      }
+      className="min-w-0 flex-1"
+    />
   );
 }
 
