@@ -238,6 +238,10 @@ export type SidebarListItem =
       readonly section: SidebarSection;
       readonly group: string;
       readonly collapsed?: true;
+      /** Set for nested subgroups whose parent group also renders in this section. */
+      readonly parentGroup?: string;
+      /** Hidden when its parent group is collapsed and it holds no active route thread. */
+      readonly hidden?: true;
     }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
@@ -360,7 +364,9 @@ export function resolveSidebarDropTarget(
         ? before.group
         : before?.kind === "thread" &&
             before.group !== undefined &&
-            (inGroup(after, before.group) || before.group === own)
+            (inGroup(after, before.group) ||
+              (after?.kind === "group" && after.parentGroup === before.group) ||
+              before.group === own)
           ? before.group
           : null;
   const loose = (item: SidebarListItem | undefined) =>

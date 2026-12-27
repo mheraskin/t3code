@@ -1,4 +1,5 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { formatSelectedEffort } from "@t3tools/client-runtime/state/thread-execution";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -316,6 +317,25 @@ export function SidebarProviderStack(props: {
       {current}
     </span>
   );
+}
+
+function threadModelLabel(
+  thread: SidebarThreadSummary,
+  providerEntry: SidebarProviderEntry | null,
+) {
+  const model = providerEntry?.models.find(({ slug }) => slug === thread.modelSelection.model);
+  const name = model
+    ? getTriggerDisplayModelName(model, providerEntry?.driverKind)
+    : formatModelSlugName(thread.modelSelection.model);
+  const effort = formatSelectedEffort(
+    thread.modelSelection,
+    model?.capabilities?.optionDescriptors,
+  );
+  if (!effort) return name;
+  // A model missing from the catalog leaves the raw effort id, such as "xhigh".
+  const effortLabel =
+    effort === "xhigh" ? "Extra High" : effort.charAt(0).toUpperCase() + effort.slice(1);
+  return `${name} · ${effortLabel}`;
 }
 
 function SidebarThreadTooltip({
@@ -883,6 +903,12 @@ type SidebarThreadRowProps = {
   variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
+  /** Outline rows inside a nested subgroup (`Parent / Subgroup`). */
+  nestedInSubgroup?: boolean | undefined;
+  /** Nested subgroup rows: another sibling subgroup follows below, so the outer parent rail continues. */
+  parentContinues?: boolean | undefined;
+  /** Outline rows: controls bottom corner rounding on the tinted group backdrop. */
+  lastInParentGroup?: boolean | undefined;
   /** The heading of this row's group is being dragged, and the row moves with it. */
   followsGroupDrag?: boolean | undefined;
   /** While this row is dragged: whether the drop puts it in a group. Null when it is not dragged. */
@@ -1149,12 +1175,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const selectedModel = providerEntry?.models.find(
-    (model) => model.slug === thread.modelSelection.model,
-  );
-  const modelLabel = selectedModel
-    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
-    : formatModelSlugName(thread.modelSelection.model);
+  const modelLabel = threadModelLabel(thread, providerEntry);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
@@ -1719,9 +1740,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return issueBadge;
       case "agents":
         return (
-          <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
-            {providerIcon}
-          </span>
+          <>
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none truncate text-secondary-label text-xs",
+                sidebarRowItemFlexClassName(token, titleStretches),
+              )}
+            >
+              {modelLabel}
+            </span>
+            <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center">
+              {providerIcon}
+            </span>
+          </>
         );
       case "spacer":
         return (
@@ -1927,33 +1959,60 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
           // A dragged row sits at the depth the drop gives it.
-          (props.dragInGroup ?? outline) && "ps-5",
+          (props.dragInGroup ?? outline) && (props.nestedInSubgroup ? "ps-9" : "ps-5"),
           outline && "relative",
           groupTint &&
             cn(
               "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
-              props.lastInGroup && "before:rounded-b-md",
+              (props.lastInParentGroup ?? props.lastInGroup) && "before:rounded-b-md",
               projectIconTintClassName(groupTint),
             ),
         )}
       >
         {outline && props.dragInGroup !== false ? (
-          // One opacity group: the rail and the branch share pixels where they meet, and two
-          // translucent lines add up there. It ends at the row surface.
-          <span
-            aria-hidden
-            className={cn(
-              "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
-              "text-sidebar-foreground",
-              props.activeGroup ? "opacity-40" : "opacity-20",
-            )}
-          >
-            {props.lastInGroup ? null : (
-              <span className="absolute inset-y-0 start-0 border-s border-current" />
-            )}
-            {/* Meets the middle of the title line at any interface font size. */}
-            <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
-          </span>
+          props.nestedInSubgroup ? (
+            <>
+              {props.parentContinues ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "pointer-events-none absolute start-3 -top-px bottom-0 border-s border-sidebar-foreground",
+                    props.activeGroup ? "opacity-40" : "opacity-20",
+                  )}
+                />
+              ) : null}
+              <span
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute start-7 -top-px bottom-0 w-2",
+                  "text-sidebar-foreground",
+                  props.activeGroup ? "opacity-40" : "opacity-20",
+                )}
+              >
+                {props.lastInGroup ? null : (
+                  <span className="absolute inset-y-0 start-0 border-s border-current" />
+                )}
+                <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+              </span>
+            </>
+          ) : (
+            // One opacity group: the rail and the branch share pixels where they meet, and two
+            // translucent lines add up there. It ends at the row surface.
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
+                "text-sidebar-foreground",
+                props.activeGroup ? "opacity-40" : "opacity-20",
+              )}
+            >
+              {props.lastInGroup ? null : (
+                <span className="absolute inset-y-0 start-0 border-s border-current" />
+              )}
+              {/* Meets the middle of the title line at any interface font size. */}
+              <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+            </span>
+          )
         ) : null}
         <ThreadHoverCardTrigger
           card={detailsTooltip}
@@ -2457,12 +2516,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const selectedModel = providerEntry?.models.find(
-    (model) => model.slug === thread.modelSelection.model,
-  );
-  const modelLabel = selectedModel
-    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
-    : thread.modelSelection.model;
+  const modelLabel = threadModelLabel(thread, providerEntry);
   const runningTerminalIds = useThreadRunningTerminalIds({
     environmentId: thread.environmentId,
     threadId: thread.id,
