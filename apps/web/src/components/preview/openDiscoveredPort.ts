@@ -1,4 +1,5 @@
-import type { DiscoveredLocalServer, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
 import {
   mapAtomCommandResult,
   type AtomCommandResult,
@@ -8,7 +9,7 @@ import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
 import type { BrowserSettingsReadError, OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { resolvePreviewGatewayUrl, type OpenPreviewGateway } from "~/browser/previewGateway";
 import { recordVisitForThread } from "~/browserHistoryStore";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 import { openPreviewSession } from "./openPreviewSession";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
 
@@ -19,6 +20,7 @@ export async function openDiscoveredPort<E, GE>(input: {
   readonly openGateway: OpenPreviewGateway<GE>;
 }): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
   const environmentId = input.threadRef.environmentId;
+  const openPanel = startPanelOpen();
   const resolvedUrl =
     previewRuntimeFor(environmentId) === "server"
       ? input.port.url
@@ -31,6 +33,6 @@ export async function openDiscoveredPort<E, GE>(input: {
   });
   return mapAtomCommandResult(result, (snapshot) => {
     recordVisitForThread(input.threadRef, input.port.url);
-    useRightPanelStore.getState().openBrowser(input.threadRef, snapshot.tabId);
+    openPanel(() => useRightPanelStore.getState().openBrowser(input.threadRef, snapshot.tabId));
   });
 }

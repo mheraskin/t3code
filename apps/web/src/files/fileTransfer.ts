@@ -1,4 +1,4 @@
-import type { DesktopFileSource } from "@t3tools/contracts";
+import type { DesktopFileSource } from "@t3tools/contracts/ipc";
 
 declare global {
   interface Window {

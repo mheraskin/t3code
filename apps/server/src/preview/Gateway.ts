@@ -13,7 +13,7 @@ import {
   PREVIEW_GATEWAY_TOKEN_QUERY_PARAM,
   PreviewGatewayUnavailableError,
   type PreviewOpenGatewayResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import { isTailscaleIpv4Address } from "@t3tools/tailscale";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

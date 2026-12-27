@@ -3,7 +3,7 @@
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
-import { PREVIEW_GATEWAY_TOKEN_QUERY_PARAM } from "@t3tools/contracts";
+import { PREVIEW_GATEWAY_TOKEN_QUERY_PARAM } from "@t3tools/contracts/preview";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {

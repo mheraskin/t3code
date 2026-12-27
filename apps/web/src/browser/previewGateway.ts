@@ -1,9 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PREVIEW_GATEWAY_TOKEN_QUERY_PARAM,
-  type EnvironmentId,
   type PreviewOpenGatewayInput,
   type PreviewOpenGatewayResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { isTailscaleHost } from "@t3tools/shared/hostClassification";
 import { isLoopbackHost, normalizePreviewUrl } from "@t3tools/shared/preview";

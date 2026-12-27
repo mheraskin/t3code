@@ -1,4 +1,4 @@
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 
 export const THREAD_GROUP_SUBGROUP_SEPARATOR = " / ";
 

@@ -1,4 +1,6 @@
-import type { AssetResource, DesktopFileSource, EnvironmentId } from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopFileSource } from "@t3tools/contracts/ipc";
 import { useGT } from "gt-react";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
