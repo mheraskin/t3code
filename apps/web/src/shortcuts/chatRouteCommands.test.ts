@@ -126,4 +126,70 @@ describe("new thread commands", () => {
       projectId: "remote",
     });
   });
+
+  it("starts chat.new and chat.newLocal directly in the active profile even while viewing another project or in boring mode", () => {
+    using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: true,
+    });
+    using _projects = vi
+      .spyOn(entities, "readProjects")
+      .mockReturnValue([project("active"), project("idle")]);
+    using _thread = vi.spyOn(entities, "readThreadShell").mockReturnValue({
+      environmentId: EnvironmentId.make("local"),
+      projectId: ProjectId.make("active"),
+      branch: "feat/other",
+      worktreePath: "/tmp/wt",
+    } as never);
+    using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    const handleNewThread = vi.fn(async () => {});
+    using _handler = vi
+      .spyOn(newThread, "createNewThreadHandler")
+      .mockReturnValue(handleNewThread as never);
+    using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const router = {
+      state: {
+        matches: [
+          {
+            routeId: "/_chat/$environmentId/$threadId",
+            params: { environmentId: "local", threadId: "t1" },
+          },
+        ],
+      },
+    } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+    const snapshotKey = (id: string) =>
+      buildSidebarProjectSnapshots({
+        projects: [project(id)],
+        groupScratchProjects: true,
+        settings: selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
+        primaryEnvironmentId: null,
+        resolveEnvironmentLabel: () => null,
+      })[0]!.projectKey;
+    const previous = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previous, true));
+    useUiStateStore.setState({ sidebarProjectScopeKeys: [snapshotKey("idle")] });
+
+    const fire = (command: "chat.new" | "chat.newLocal") =>
+      register.mock.calls[0]![0][command]!({
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as KeyboardEvent);
+
+    fire("chat.new");
+    expect(openPicker).not.toHaveBeenCalled();
+    expect(startLocal).not.toHaveBeenCalled();
+    expect(handleNewThread).toHaveBeenLastCalledWith({ environmentId: "local", projectId: "idle" });
+
+    fire("chat.newLocal");
+    expect(startLocal).not.toHaveBeenCalled();
+    expect(handleNewThread).toHaveBeenLastCalledWith({ environmentId: "local", projectId: "idle" });
+
+    // Switching back to the viewed thread's own profile preserves its checkout on chat.newLocal.
+    useUiStateStore.setState({ sidebarProjectScopeKeys: [snapshotKey("active")] });
+    fire("chat.newLocal");
+    expect(startLocal).toHaveBeenCalledOnce();
+  });
 });
