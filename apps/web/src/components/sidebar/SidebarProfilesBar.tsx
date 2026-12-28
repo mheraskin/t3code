@@ -17,12 +17,14 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
 import { T, useGT } from "gt-react";
 import { FolderPlusIcon, LayersIcon, PlusIcon, SettingsIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { cn } from "~/lib/utils";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useSidebarVisibility } from "../ui/sidebar";
 
 export function orderSidebarProfiles(
   groups: readonly SidebarProjectSnapshot[],
@@ -303,20 +305,32 @@ export interface ProfileSwitchIndicator {
   readonly project: SidebarProjectSnapshot | null;
 }
 
-export function SidebarProfileSwitchPill({
+function SidebarProfileSwitchPillBody({
   indicator,
+  floating,
 }: {
-  readonly indicator: ProfileSwitchIndicator | null;
+  readonly indicator: ProfileSwitchIndicator;
+  readonly floating: boolean;
 }) {
   const gt = useGT();
-  if (!indicator) return null;
   return (
     <div
       key={indicator.seq}
       aria-live="polite"
-      className="sidebar-profile-pill pointer-events-none sticky top-2 z-30 -mb-9 flex justify-center"
+      data-testid="sidebar-profile-switch-pill"
+      data-floating={floating ? "true" : undefined}
+      className={
+        floating
+          ? "sidebar-profile-pill pointer-events-none fixed inset-x-0 top-3 z-50 flex justify-center"
+          : "sidebar-profile-pill pointer-events-none sticky top-2 z-30 -mb-9 flex justify-center"
+      }
     >
-      <div className="inline-flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-border/70 bg-popover/90 px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-lg backdrop-blur-md">
+      <div
+        className={cn(
+          "inline-flex items-center gap-2 rounded-full border border-border/70 bg-popover/90 px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-lg backdrop-blur-md",
+          floating ? "max-w-[calc(100vw-2rem)]" : "max-w-[calc(100%-1.5rem)]",
+        )}
+      >
         {indicator.project ? (
           <ProjectFavicon
             project={indicator.project}
@@ -341,4 +355,26 @@ export function SidebarProfileSwitchPill({
       </div>
     </div>
   );
+}
+
+function ActiveSidebarProfileSwitchPill({
+  indicator,
+}: {
+  readonly indicator: ProfileSwitchIndicator;
+}) {
+  const isSidebarVisible = useSidebarVisibility();
+  const body = <SidebarProfileSwitchPillBody indicator={indicator} floating={!isSidebarVisible} />;
+  if (!isSidebarVisible && typeof document !== "undefined") {
+    return createPortal(body, document.body);
+  }
+  return body;
+}
+
+export function SidebarProfileSwitchPill({
+  indicator,
+}: {
+  readonly indicator: ProfileSwitchIndicator | null;
+}) {
+  if (!indicator) return null;
+  return <ActiveSidebarProfileSwitchPill indicator={indicator} />;
 }

@@ -9,6 +9,7 @@ import {
   type PersistedUiState,
   persistState,
   reorderProjects,
+  setSidebarProfileLastThread,
   type UiState,
 } from "./uiStateStore";
 
@@ -17,6 +18,9 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarProfileOrder: [],
+    sidebarHiddenProfileKeys: [],
+    sidebarProfileLastThreadByKey: {},
     sidebarExcludedEnvironmentIds: [],
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
@@ -91,9 +95,20 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarProfileOrder: [],
+      sidebarHiddenProfileKeys: [],
+      sidebarProfileLastThreadByKey: {},
       sidebarExcludedEnvironmentIds: ["studio", "offline-host"],
       pullRequestMergeMethod: "merge",
     });
+  });
+
+  it("updates and merges per-profile last opened threads", () => {
+    const initial = makeUiState();
+    const updated = setSidebarProfileLastThread(initial, "profile-a", "thread:local:t1");
+    expect(updated.sidebarProfileLastThreadByKey).toEqual({ "profile-a": "thread:local:t1" });
+    expect(setSidebarProfileLastThread(updated, "profile-a", "thread:local:t1")).toBe(updated);
+    expect(setSidebarProfileLastThread(updated, "", "thread:local:t1")).toBe(updated);
   });
 });
 
@@ -217,6 +232,9 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
+      sidebarProfileOrder: [],
+      sidebarHiddenProfileKeys: [],
+      sidebarProfileLastThreadByKey: {},
       sidebarExcludedEnvironmentIds: ["studio"],
       pullRequestMergeMethod: "merge",
     });

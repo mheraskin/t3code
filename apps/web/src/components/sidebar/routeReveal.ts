@@ -18,6 +18,38 @@ export interface SidebarRouteReveal {
   pendingInPlace?: boolean;
 }
 
+// Tracks profile-switch-initiated row navigations per SidebarRouteReveal without mutating
+// the prop object directly inside React callbacks.
+const profileSwitchOrigins = new WeakMap<SidebarRouteReveal, Map<string, string | null>>();
+
+export function clearPendingRouteReveal(reveal: SidebarRouteReveal): void {
+  reveal.pendingKey = null;
+}
+
+export function markProfileSwitchNavigationOrigin(
+  reveal: SidebarRouteReveal,
+  rowKey: string,
+  profileKey: string | null,
+): void {
+  let map = profileSwitchOrigins.get(reveal);
+  if (!map) {
+    map = new Map();
+    profileSwitchOrigins.set(reveal, map);
+  }
+  map.set(rowKey, profileKey);
+}
+
+export function clearProfileSwitchNavigationOrigin(
+  reveal: SidebarRouteReveal,
+  rowKey: string,
+  profileKey: string | null,
+): void {
+  const map = profileSwitchOrigins.get(reveal);
+  if (map?.get(rowKey) === profileKey) {
+    map.delete(rowKey);
+  }
+}
+
 function pendingSidebarRouteReveal(
   reveal: SidebarRouteReveal,
   routeKey: string | null,
@@ -116,11 +148,27 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly routeKeyInPlace: boolean;
   readonly isSearching: boolean;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly activeProfileKey?: string | null | undefined;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly findThread: (key: string) => T | undefined;
 }): { readonly pendingKey: string | null; readonly hiddenThread: T | null } {
   const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
     input;
+  const originMap = profileSwitchOrigins.get(reveal);
+  const originProfileKey = routeKey !== null ? originMap?.get(routeKey) : undefined;
+  if (
+    routeKey !== null &&
+    originProfileKey !== undefined &&
+    input.activeProfileKey !== undefined &&
+    originProfileKey !== input.activeProfileKey
+  ) {
+    // A superseded profile-switch navigation landed after moving to another profile;
+    // absorb it so it does not widen the newly active profile's scope.
+    reveal.observedKey = routeKey;
+    reveal.pendingKey = null;
+    originMap?.delete(routeKey);
+    return { pendingKey: null, hiddenThread: null };
+  }
   const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
   // Search results replace the thread list; the reveal waits for it to return.
   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);

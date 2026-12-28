@@ -13,6 +13,10 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  ALL_PROJECTS_PROFILE_KEY,
+  decodeProfileThreadTarget,
+  encodeProfileThreadTarget,
+  resolveProfileSwitchTarget,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -47,6 +51,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-groups";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DraftId } from "../composerDraftStore";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
@@ -1076,6 +1081,160 @@ describe("resolveScopedNewThreadProjectRef", () => {
         shiftKey: true,
         scopedProjectGroups: [api],
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("resolveProfileSwitchTarget", () => {
+  const env = EnvironmentId.make("local");
+  const projA = ProjectId.make("proj-a");
+  const projB = ProjectId.make("proj-b");
+  const makeCandidate = (
+    id: string,
+    projectId: ProjectId,
+    overrides: Partial<{
+      archivedAt: string | null;
+      createdAt: string;
+      updatedAt: string;
+      settledOverride: "active" | "settled" | null;
+      settledAt: string | null;
+      snoozedUntil: string | null;
+    }> = {},
+  ) => ({
+    id: ThreadId.make(id),
+    environmentId: env,
+    projectId,
+    archivedAt: null,
+    createdAt: "2026-06-01T10:00:00.000Z",
+    updatedAt: "2026-06-01T10:00:00.000Z",
+    settledOverride: null,
+    settledAt: null,
+    snoozedUntil: null,
+    ...overrides,
+  });
+
+  const tA1 = makeCandidate("a1", projA, { updatedAt: "2026-06-01T10:00:00.000Z" });
+  const tA2 = makeCandidate("a2", projA, { updatedAt: "2026-06-01T12:00:00.000Z" });
+  const tB1 = makeCandidate("b1", projB, { updatedAt: "2026-06-01T11:00:00.000Z" });
+  const tB2Settled = makeCandidate("b2", projB, {
+    updatedAt: "2026-06-01T15:00:00.000Z",
+    settledOverride: "settled",
+    settledAt: "2026-06-01T15:00:00.000Z",
+  });
+  const refA1 = scopeThreadRef(env, tA1.id);
+  const refA2 = scopeThreadRef(env, tA2.id);
+  const refB1 = scopeThreadRef(env, tB1.id);
+
+  it("round-trips encoded server thread and draft targets", () => {
+    const threadTarget = { kind: "thread", threadRef: refA1 } as const;
+    expect(decodeProfileThreadTarget(encodeProfileThreadTarget(threadTarget))).toEqual(
+      threadTarget,
+    );
+    const draftTarget = { kind: "draft", draftId: DraftId.make("d-1") } as const;
+    expect(decodeProfileThreadTarget(encodeProfileThreadTarget(draftTarget))).toEqual(draftTarget);
+    expect(decodeProfileThreadTarget(undefined)).toBeNull();
+  });
+
+  it("opens the remembered thread for a profile and restores All's own remembered thread", () => {
+    const lastThreadByProfileKey = {
+      "key-a": encodeProfileThreadTarget({ kind: "thread", threadRef: refA1 }),
+      "key-b": encodeProfileThreadTarget({ kind: "thread", threadRef: refB1 }),
+      [ALL_PROJECTS_PROFILE_KEY]: encodeProfileThreadTarget({ kind: "thread", threadRef: refA2 }),
+    };
+
+    // Switching from B (b1) to A restores A's remembered thread (a1), not newer a2.
+    expect(
+      resolveProfileSwitchTarget({
+        targetProfileKey: "key-a",
+        currentTarget: { kind: "thread", threadRef: refB1 },
+        currentTargetProfileKey: "key-b",
+        lastThreadByProfileKey,
+        targetMemberProjectKeys: new Set([`${env}:${projA}`]),
+        threads: [tA1, tA2, tB1, tB2Settled],
+        delegatedUnderParent: new Set(),
+        resolveDraft: () => null,
+      }),
+    ).toEqual({ kind: "thread", threadRef: refA1 });
+
+    // Switching back to All restores All's remembered thread (a2).
+    expect(
+      resolveProfileSwitchTarget({
+        targetProfileKey: null,
+        currentTarget: { kind: "thread", threadRef: refB1 },
+        currentTargetProfileKey: "key-b",
+        lastThreadByProfileKey,
+        targetMemberProjectKeys: null,
+        threads: [tA1, tA2, tB1, tB2Settled],
+        delegatedUnderParent: new Set(),
+        resolveDraft: () => null,
+      }),
+    ).toEqual({ kind: "thread", threadRef: refA2 });
+  });
+
+  it("restores an unsent draft and follows promotion once sent", () => {
+    const draftId = DraftId.make("draft-b");
+    const lastThreadByProfileKey = {
+      "key-b": encodeProfileThreadTarget({ kind: "draft", draftId }),
+    };
+
+    expect(
+      resolveProfileSwitchTarget({
+        targetProfileKey: "key-b",
+        currentTarget: { kind: "thread", threadRef: refA1 },
+        currentTargetProfileKey: "key-a",
+        lastThreadByProfileKey,
+        targetMemberProjectKeys: new Set([`${env}:${projB}`]),
+        threads: [tA1, tB1],
+        delegatedUnderParent: new Set(),
+        resolveDraft: (id) =>
+          id === draftId ? { environmentId: env, projectId: projB, promotedTo: null } : null,
+      }),
+    ).toEqual({ kind: "draft", draftId });
+
+    expect(
+      resolveProfileSwitchTarget({
+        targetProfileKey: "key-b",
+        currentTarget: { kind: "thread", threadRef: refA1 },
+        currentTargetProfileKey: "key-a",
+        lastThreadByProfileKey,
+        targetMemberProjectKeys: new Set([`${env}:${projB}`]),
+        threads: [tA1, tB1],
+        delegatedUnderParent: new Set(),
+        resolveDraft: (id) =>
+          id === draftId ? { environmentId: env, projectId: projB, promotedTo: refB1 } : null,
+      }),
+    ).toEqual({ kind: "thread", threadRef: refB1 });
+  });
+
+  it("falls back to the most recent active thread before settled ones when unvisited", () => {
+    expect(
+      resolveProfileSwitchTarget({
+        targetProfileKey: "key-b",
+        currentTarget: { kind: "thread", threadRef: refA1 },
+        currentTargetProfileKey: "key-a",
+        lastThreadByProfileKey: {},
+        targetMemberProjectKeys: new Set([`${env}:${projB}`]),
+        threads: [tA1, tB1, tB2Settled],
+        delegatedUnderParent: new Set(),
+        resolveDraft: () => null,
+        nowMs: Date.parse("2026-06-01T16:00:00.000Z"),
+      }),
+    ).toEqual({ kind: "thread", threadRef: refB1 });
+
+    // Stays put when moving from All into the profile that already owns the open thread.
+    expect(
+      resolveProfileSwitchTarget({
+        targetProfileKey: "key-a",
+        currentTarget: { kind: "thread", threadRef: refA2 },
+        currentTargetProfileKey: "key-a",
+        lastThreadByProfileKey: {
+          "key-a": encodeProfileThreadTarget({ kind: "thread", threadRef: refA1 }),
+        },
+        targetMemberProjectKeys: new Set([`${env}:${projA}`]),
+        threads: [tA1, tA2],
+        delegatedUnderParent: new Set(),
+        resolveDraft: () => null,
       }),
     ).toBeNull();
   });

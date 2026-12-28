@@ -91,11 +91,13 @@ vi.mock("../commandPaletteBus", () => ({
   isCommandPaletteOpen: () => false,
 }));
 // The fork's header actions and collapsible search bar render inside the chrome header.
+let renderChromeFooterProfiles = false;
 vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeHeader: ({ actions, search }: { actions?: ReactNode; search?: ReactNode }) => (
     <>{search ?? actions}</>
   ),
-  SidebarChromeFooter: () => null,
+  SidebarChromeFooter: ({ profiles }: { profiles?: ReactNode }) =>
+    renderChromeFooterProfiles ? <>{profiles}</> : null,
 }));
 
 function project(id: string): Project {
@@ -1807,5 +1809,141 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+});
+
+describe("sidebar profile navigation", () => {
+  it("navigates with Cmd+J/L when the sidebar is closed, remembers each profile's last thread, and switches threads on profile click", async () => {
+    using stack = new DisposableStack();
+    renderChromeFooterProfiles = true;
+    stack.defer(() => {
+      renderChromeFooterProfiles = false;
+    });
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    const alpha = project("alpha");
+    const beta = project("beta");
+    const alphaKey = `local:${alpha.workspaceRoot}`;
+    const betaKey = `local:${beta.workspaceRoot}`;
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [alphaKey],
+      sidebarProfileOrder: [alphaKey, betaKey],
+      sidebarHiddenProfileKeys: [],
+      sidebarProfileLastThreadByKey: {},
+      sidebarExcludedEnvironmentIds: [],
+    });
+    const a1 = {
+      ...threadShell(alpha.id, 1),
+      id: ThreadId.make("a1"),
+      title: "Alpha One",
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+    };
+    const a2 = {
+      ...threadShell(alpha.id, 2),
+      id: ThreadId.make("a2"),
+      title: "Alpha Two",
+      createdAt: "2026-06-01T12:00:00.000Z",
+      updatedAt: "2026-06-01T12:00:00.000Z",
+    };
+    const b1 = {
+      ...threadShell(beta.id, 3),
+      id: ThreadId.make("b1"),
+      title: "Beta One",
+      createdAt: "2026-06-01T11:00:00.000Z",
+      updatedAt: "2026-06-01T11:00:00.000Z",
+    };
+    const b2 = {
+      ...threadShell(beta.id, 4),
+      id: ThreadId.make("b2"),
+      title: "Beta Two",
+      createdAt: "2026-06-01T13:00:00.000Z",
+      updatedAt: "2026-06-01T13:00:00.000Z",
+    };
+    const threads = [a1, a2, b1, b2];
+    vi.mocked(useProjects).mockReturnValue([alpha, beta]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(readThreadShell).mockImplementation(
+      (ref) => threads.find((t) => t.id === ref.threadId) ?? null,
+    );
+    vi.mocked(useThreadRouteTarget).mockRestore();
+    stack.defer(() => {
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(readThreadShell).mockReset();
+    });
+
+    const routeReveal = { observedKey: null, pendingKey: null };
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider defaultOpen={false}>
+          <Sidebar routeReveal={routeReveal} />
+        </SidebarProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/a1"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      { router: false },
+    );
+
+    const pressProfileKey = (key: "j" | "l") => {
+      const mac = isMacPlatform(navigator.platform);
+      const event = new KeyboardEvent("keydown", {
+        key,
+        code: key === "j" ? "KeyJ" : "KeyL",
+        metaKey: mac,
+        ctrlKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(event);
+      return event;
+    };
+
+    // Wait for initial profile thread (a1) to be recorded for alpha.
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarProfileLastThreadByKey[alphaKey])
+      .toBe("thread:local:a1");
+
+    // With sidebar closed, Cmd+L switches to beta, opens its top thread (b2), and shows floating pill.
+    expect(pressProfileKey("l").defaultPrevented).toBe(true);
+    await expect.poll(() => router.state.location.pathname).toBe("/local/b2");
+    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([betaKey]);
+    await expect
+      .poll(() =>
+        document
+          .querySelector('[data-testid="sidebar-profile-switch-pill"]')
+          ?.getAttribute("data-floating"),
+      )
+      .toBe("true");
+
+    // Navigate to b1 inside beta, then Cmd+J back to alpha -> restores a1!
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "local", threadId: "b1" },
+    });
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarProfileLastThreadByKey[betaKey])
+      .toBe("thread:local:b1");
+
+    expect(pressProfileKey("j").defaultPrevented).toBe(true);
+    await expect.poll(() => router.state.location.pathname).toBe("/local/a1");
+    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([alphaKey]);
+
+    // Clicking beta's profile button switches the main thread directly back to b1!
+    await userEvent.click(screen.container.querySelector(`[data-profile-key="${betaKey}"]`)!);
+    await expect.poll(() => router.state.location.pathname).toBe("/local/b1");
+    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([betaKey]);
   });
 });

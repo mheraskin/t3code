@@ -33,6 +33,7 @@ export interface PersistedUiState {
   sidebarProjectScopeKeys?: string[];
   sidebarProfileOrder?: string[];
   sidebarHiddenProfileKeys?: string[];
+  sidebarProfileLastThreadByKey?: Record<string, string>;
   sidebarExcludedEnvironmentIds?: string[];
   pullRequestMergeMethod?: string;
 }
@@ -43,6 +44,7 @@ export interface UiProjectState {
   sidebarProjectScopeKeys: string[];
   sidebarProfileOrder: string[];
   sidebarHiddenProfileKeys: string[];
+  sidebarProfileLastThreadByKey: Record<string, string>;
   sidebarExcludedEnvironmentIds: EnvironmentId[];
 }
 
@@ -67,6 +69,7 @@ const initialState: UiState = {
   sidebarProjectScopeKeys: [],
   sidebarProfileOrder: [],
   sidebarHiddenProfileKeys: [],
+  sidebarProfileLastThreadByKey: {},
   sidebarExcludedEnvironmentIds: [],
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
@@ -99,6 +102,18 @@ function sanitizeBooleanRecord(value: unknown): Record<string, boolean> {
   return Object.fromEntries(
     Object.entries(value).filter(
       (entry): entry is [string, boolean] => entry[0].length > 0 && typeof entry[1] === "boolean",
+    ),
+  );
+}
+
+function sanitizeStringRecord(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] =>
+        entry[0].length > 0 && typeof entry[1] === "string" && entry[1].length > 0,
     ),
   );
 }
@@ -161,6 +176,7 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     ),
     sidebarProfileOrder: sanitizeStringArray(parsed.sidebarProfileOrder),
     sidebarHiddenProfileKeys: sanitizeStringArray(parsed.sidebarHiddenProfileKeys),
+    sidebarProfileLastThreadByKey: sanitizeStringRecord(parsed.sidebarProfileLastThreadByKey),
     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
       ? parsed.pullRequestMergeMethod
       : initialState.pullRequestMergeMethod,
@@ -232,6 +248,7 @@ export function persistState(state: UiState): boolean {
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
         sidebarProfileOrder: state.sidebarProfileOrder,
         sidebarHiddenProfileKeys: state.sidebarHiddenProfileKeys,
+        sidebarProfileLastThreadByKey: state.sidebarProfileLastThreadByKey,
         sidebarExcludedEnvironmentIds: state.sidebarExcludedEnvironmentIds,
         // Older clients read only this field.
         sidebarProjectScopeKey:
@@ -352,6 +369,27 @@ function setSidebarHiddenProfileKeys(state: UiState, projectKeys: readonly strin
   };
 }
 
+export function setSidebarProfileLastThread(
+  state: UiState,
+  profileKey: string,
+  target: string,
+): UiState {
+  if (
+    profileKey.length === 0 ||
+    target.length === 0 ||
+    state.sidebarProfileLastThreadByKey[profileKey] === target
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarProfileLastThreadByKey: {
+      ...state.sidebarProfileLastThreadByKey,
+      [profileKey]: target,
+    },
+  };
+}
+
 function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMethod): UiState {
   return state.pullRequestMergeMethod === method
     ? state
@@ -432,6 +470,7 @@ interface UiStateStore extends UiState {
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setSidebarProfileOrder: (projectKeys: readonly string[]) => void;
   setSidebarHiddenProfileKeys: (projectKeys: readonly string[]) => void;
+  setSidebarProfileLastThread: (profileKey: string, target: string) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (groups: readonly ProjectOrderGroup[], from: number, to: number) => void;
@@ -460,6 +499,10 @@ const debouncedPersistState = new Debouncer(
       projectExpandedById: {
         ...latest.projectExpandedById,
         ...pendingPreferences.projectExpandedById,
+      },
+      sidebarProfileLastThreadByKey: {
+        ...latest.sidebarProfileLastThreadByKey,
+        ...pendingPreferences.sidebarProfileLastThreadByKey,
       },
     };
     if (persistState(merged)) {
@@ -492,6 +535,8 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => setSidebarProfileOrder(state, projectKeys)),
   setSidebarHiddenProfileKeys: (projectKeys) =>
     set((state) => setSidebarHiddenProfileKeys(state, projectKeys)),
+  setSidebarProfileLastThread: (profileKey, target) =>
+    set((state) => setSidebarProfileLastThread(state, profileKey, target)),
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
@@ -520,6 +565,15 @@ useUiStateStore.subscribe((state, previous) => {
   }
   if (state.sidebarHiddenProfileKeys !== previous.sidebarHiddenProfileKeys) {
     pendingPreferences.sidebarHiddenProfileKeys = state.sidebarHiddenProfileKeys;
+  }
+  if (state.sidebarProfileLastThreadByKey !== previous.sidebarProfileLastThreadByKey) {
+    const changes: Record<string, string> = (pendingPreferences.sidebarProfileLastThreadByKey ??=
+      {});
+    for (const [profileKey, target] of Object.entries(state.sidebarProfileLastThreadByKey)) {
+      if (target !== previous.sidebarProfileLastThreadByKey[profileKey]) {
+        changes[profileKey] = target;
+      }
+    }
   }
   if (state.defaultAdvertisedEndpointKey !== previous.defaultAdvertisedEndpointKey) {
     pendingPreferences.defaultAdvertisedEndpointKey = state.defaultAdvertisedEndpointKey;

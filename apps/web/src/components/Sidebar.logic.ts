@@ -1,4 +1,8 @@
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
@@ -21,8 +25,9 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DraftId } from "../composerDraftStore";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
@@ -1085,6 +1090,189 @@ export function resolveScopedNewThreadProjectRef<
     return viewedMember ? null : (memberAt(group.environmentId, group.id) ?? null);
   }
   return viewedMember ?? memberAt(group.environmentId, group.id) ?? null;
+}
+
+export const ALL_PROJECTS_PROFILE_KEY = "\0all-projects";
+
+export type ProfileThreadTarget =
+  | { readonly kind: "thread"; readonly threadRef: ScopedThreadRef }
+  | { readonly kind: "draft"; readonly draftId: DraftId };
+
+export function encodeProfileThreadTarget(target: ProfileThreadTarget): string {
+  return target.kind === "thread"
+    ? `thread:${scopedThreadKey(target.threadRef)}`
+    : `draft:${target.draftId}`;
+}
+
+export function decodeProfileThreadTarget(raw: string | undefined): ProfileThreadTarget | null {
+  if (!raw) return null;
+  if (raw.startsWith("thread:")) {
+    const threadRef = parseScopedThreadKey(raw.slice("thread:".length));
+    return threadRef ? { kind: "thread", threadRef } : null;
+  }
+  if (raw.startsWith("draft:")) {
+    const draftId = raw.slice("draft:".length);
+    return draftId.length > 0 ? { kind: "draft", draftId: draftId as DraftId } : null;
+  }
+  return null;
+}
+
+function sameProfileThreadTarget(
+  left: ProfileThreadTarget | null,
+  right: ProfileThreadTarget | null,
+): boolean {
+  if (left === null || right === null || left.kind !== right.kind) return false;
+  if (left.kind === "draft" && right.kind === "draft") {
+    return left.draftId === right.draftId;
+  }
+  if (left.kind === "thread" && right.kind === "thread") {
+    return (
+      left.threadRef.environmentId === right.threadRef.environmentId &&
+      left.threadRef.threadId === right.threadRef.threadId
+    );
+  }
+  return false;
+}
+
+export interface ProfileSwitchThreadCandidate {
+  readonly id: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly archivedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly settledOverride: "active" | "settled" | null;
+  readonly settledAt: string | null;
+  readonly snoozedUntil: string | null;
+}
+
+export interface ProfileSwitchDraftCandidate {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly promotedTo?: ScopedThreadRef | null;
+}
+
+/**
+ * Resolves the thread or draft to open when switching sidebar profiles:
+ * restores the profile's remembered conversation, or falls back to its most
+ * recent thread (active before snoozed before settled) when never visited.
+ */
+export function resolveProfileSwitchTarget(input: {
+  readonly targetProfileKey: string | null;
+  readonly currentTarget: ProfileThreadTarget | null;
+  readonly currentTargetProfileKey: string | null;
+  readonly lastThreadByProfileKey: Readonly<Record<string, string>>;
+  readonly targetMemberProjectKeys: ReadonlySet<string> | null;
+  readonly threads: readonly ProfileSwitchThreadCandidate[];
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly resolveDraft: (draftId: DraftId) => ProfileSwitchDraftCandidate | null;
+  readonly nowMs?: number;
+}): ProfileThreadTarget | null {
+  const {
+    targetProfileKey,
+    currentTarget,
+    currentTargetProfileKey,
+    lastThreadByProfileKey,
+    targetMemberProjectKeys,
+    threads,
+    delegatedUnderParent,
+    resolveDraft,
+  } = input;
+
+  const isInTarget = (environmentId: string, projectId: string) =>
+    targetMemberProjectKeys === null ||
+    targetMemberProjectKeys.has(`${environmentId}:${projectId}`);
+
+  // Already viewing a thread/draft owned by the profile we're selecting (e.g. moving from All to its owner).
+  if (
+    targetProfileKey !== null &&
+    currentTarget !== null &&
+    currentTargetProfileKey === targetProfileKey
+  ) {
+    return null;
+  }
+
+  const findLiveThread = (ref: ScopedThreadRef) =>
+    threads.find(
+      (candidate) =>
+        candidate.archivedAt === null &&
+        candidate.environmentId === ref.environmentId &&
+        candidate.id === ref.threadId &&
+        isInTarget(candidate.environmentId, candidate.projectId),
+    );
+
+  const savedKey = targetProfileKey ?? ALL_PROJECTS_PROFILE_KEY;
+  const saved = decodeProfileThreadTarget(lastThreadByProfileKey[savedKey]);
+  if (saved !== null) {
+    let resolved: ProfileThreadTarget | null = null;
+    if (saved.kind === "thread") {
+      if (findLiveThread(saved.threadRef)) {
+        resolved = saved;
+      }
+    } else {
+      const draft = resolveDraft(saved.draftId);
+      if (draft?.promotedTo != null) {
+        if (findLiveThread(draft.promotedTo)) {
+          resolved = { kind: "thread", threadRef: draft.promotedTo };
+        }
+      } else if (draft && isInTarget(draft.environmentId, draft.projectId)) {
+        resolved = saved;
+      }
+    }
+    if (resolved !== null) {
+      return sameProfileThreadTarget(resolved, currentTarget) ? null : resolved;
+    }
+  }
+
+  // First visit to "All projects": keep the currently open conversation rather than jumping unexpectedly.
+  if (targetProfileKey === null && currentTarget !== null) {
+    return null;
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const matching = threads.filter(
+    (candidate) =>
+      candidate.archivedAt === null && isInTarget(candidate.environmentId, candidate.projectId),
+  );
+  if (matching.length === 0) return null;
+
+  const topLevel = matching.filter(
+    (candidate) =>
+      !delegatedUnderParent.has(
+        scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id)),
+      ),
+  );
+  const pool = topLevel.length > 0 ? topLevel : matching;
+
+  const rankTier = (candidate: ProfileSwitchThreadCandidate) => {
+    const isSettled =
+      candidate.settledOverride === "settled" ||
+      (candidate.settledOverride !== "active" && candidate.settledAt !== null);
+    if (isSettled) return 2;
+    const snoozedUntilMs = candidate.snoozedUntil ? Date.parse(candidate.snoozedUntil) : Number.NaN;
+    if (Number.isFinite(snoozedUntilMs) && snoozedUntilMs > nowMs) return 1;
+    return 0;
+  };
+
+  let best = pool[0]!;
+  let bestTier = rankTier(best);
+  let bestTimestamp = getThreadSortTimestamp(best, "updated_at");
+  for (let index = 1; index < pool.length; index += 1) {
+    const candidate = pool[index]!;
+    const tier = rankTier(candidate);
+    const timestamp = getThreadSortTimestamp(candidate, "updated_at");
+    if (tier < bestTier || (tier === bestTier && timestamp > bestTimestamp)) {
+      best = candidate;
+      bestTier = tier;
+      bestTimestamp = timestamp;
+    }
+  }
+
+  const fallback: ProfileThreadTarget = {
+    kind: "thread",
+    threadRef: scopeThreadRef(best.environmentId, best.id),
+  };
+  return sameProfileThreadTarget(fallback, currentTarget) ? null : fallback;
 }
 
 export function orderItemsByPreferredIds<TItem, TId>(input: {
