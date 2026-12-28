@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type {
   EnvironmentTheme,
   ServerConfig,
@@ -212,7 +213,7 @@ export const primaryServerKeybindingsAtom = createShortcutKeybindingsAtom({
 }).pipe(
   // Free plain mod+j for sidebar profile switching, move terminal toggle to Ctrl+Cmd+J,
   // and unbind plain Escape from thread.stop so Escape never interrupts a running session.
-  Atom.map((bindings) =>
+  Atom.map((bindings): ResolvedKeybindingsConfig =>
     bindings
       .filter(
         (rule) =>

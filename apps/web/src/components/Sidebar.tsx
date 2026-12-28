@@ -227,11 +227,16 @@ import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
+  ALL_PROJECTS_PROFILE_KEY,
+  decodeProfileThreadTarget,
+  encodeProfileThreadTarget,
+  resolveProfileSwitchTarget,
   sidebarListItemId,
   sidebarThreadKeyAtY,
   useSnoozeWakeClock,
   threadShortcutContext,
   useThreadJumpHintsVisible,
+  type ProfileThreadTarget,
   type SidebarListItem,
   type SidebarSection,
 } from "./Sidebar.logic";
@@ -248,6 +253,9 @@ import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "./Sid
 import { deriveProviderEntriesByEnvironment } from "../providerInstances";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
+  clearPendingRouteReveal,
+  clearProfileSwitchNavigationOrigin,
+  markProfileSwitchNavigationOrigin,
   resolveSidebarRouteReveal,
   type SidebarRouteReveal,
   useActiveRowReveal,
@@ -282,7 +290,7 @@ import {
   type ProfileSwitchIndicator,
 } from "./sidebar/SidebarProfilesBar";
 import { SidebarScheduledTasks } from "./sidebar/SidebarScheduledTasks";
-import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+import { isAppModalPage, isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused, restoreFocusOnThreadReenter } from "../lib/terminalFocus";
@@ -1030,6 +1038,26 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
+function persistProfileLastThread(input: {
+  readonly encodedTarget: string | null;
+  readonly ownerProfileKey: string | null;
+  readonly isAllActive: boolean;
+  readonly activeProfileKey: string | null;
+  readonly pendingTargetKey: string | null;
+}) {
+  if (input.encodedTarget === null) return;
+  if (input.pendingTargetKey !== null && input.pendingTargetKey !== input.encodedTarget) return;
+  const store = useUiStateStore.getState();
+  if (input.isAllActive) {
+    store.setSidebarProfileLastThread(ALL_PROJECTS_PROFILE_KEY, input.encodedTarget);
+    if (input.ownerProfileKey !== null) {
+      store.setSidebarProfileLastThread(input.ownerProfileKey, input.encodedTarget);
+    }
+  } else if (input.activeProfileKey !== null && input.ownerProfileKey === input.activeProfileKey) {
+    store.setSidebarProfileLastThread(input.activeProfileKey, input.encodedTarget);
+  }
+}
+
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
   const messages = useMessages();
@@ -1163,6 +1191,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     useState<ProfileSwitchIndicator | null>(null);
   const profileSwitchTimerRef = useRef<number | null>(null);
   const profileSwitchSeqRef = useRef(0);
+  const profileSwitchNavSeqRef = useRef(0);
+  const pendingProfileNavRef = useRef<{
+    readonly seq: number;
+    readonly targetKey: string;
+    readonly scopeKey: string | null;
+  } | null>(null);
   const sidebarProfileListAnimRef = useRef<HTMLDivElement | null>(null);
   const sidebarProfileAnimationRef = useRef<Animation | null>(null);
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
@@ -1250,6 +1284,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A selection made under one scope can hold threads the next scope hides.
   // The viewport outlives the scope and does not anchor, so a new list starts at the top.
   const setProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
+    clearPendingRouteReveal(routeReveal);
     clearSelection();
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
@@ -1305,12 +1340,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
+  const chosenActiveProfileKey =
+    chosenProjectScope.projectScopeKeys.length === 0
+      ? null
+      : chosenProjectScope.projectScopeKeys.length === 1
+        ? chosenProjectScope.projectScopeKeys[0]!
+        : undefined;
   const { hiddenThread: revealHiddenThread } = resolveSidebarRouteReveal({
     reveal: routeReveal,
     routeKey: routeRevealKey,
     routeKeyInPlace,
     isSearching: !showThreadList,
     scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
+    activeProfileKey: chosenActiveProfileKey,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
@@ -3818,6 +3860,112 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
   };
 
+  const currentProfileTarget: ProfileThreadTarget | null =
+    routeTarget?.kind === "server"
+      ? { kind: "thread", threadRef: routeTarget.threadRef }
+      : routeTarget?.kind === "draft"
+        ? routeDraftThread?.promotedTo != null
+          ? { kind: "thread", threadRef: routeDraftThread.promotedTo }
+          : { kind: "draft", draftId: routeTarget.draftId }
+        : null;
+  const resolveProfileTargetOwnerKey = (target: ProfileThreadTarget | null): string | null => {
+    if (!target) return null;
+    if (target.kind === "thread") {
+      const ref = target.threadRef;
+      const thread =
+        allThreads.find((t) => t.environmentId === ref.environmentId && t.id === ref.threadId) ??
+        readThreadShell(ref);
+      return thread
+        ? (profileKeyByProjectRef.get(`${thread.environmentId}:${thread.projectId}`) ?? null)
+        : null;
+    }
+    const draft =
+      routeTarget?.kind === "draft" && routeTarget.draftId === target.draftId
+        ? routeDraftThread
+        : useComposerDraftStore.getState().getDraftSession(target.draftId);
+    return draft
+      ? (profileKeyByProjectRef.get(`${draft.environmentId}:${draft.projectId}`) ?? null)
+      : null;
+  };
+  const currentProfileTargetOwnerKey = resolveProfileTargetOwnerKey(currentProfileTarget);
+  const currentProfileTargetEncoded = currentProfileTarget
+    ? encodeProfileThreadTarget(currentProfileTarget)
+    : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records the active conversation in the persisted per-profile history store
+  useEffect(() => {
+    persistProfileLastThread({
+      encodedTarget: currentProfileTargetEncoded,
+      ownerProfileKey: currentProfileTargetOwnerKey,
+      isAllActive: isAllProfileActive,
+      activeProfileKey,
+      pendingTargetKey: pendingProfileNavRef.current?.targetKey ?? null,
+    });
+  }, [
+    currentProfileTargetEncoded,
+    currentProfileTargetOwnerKey,
+    isAllProfileActive,
+    activeProfileKey,
+    pendingProfileNavRef,
+  ]);
+
+  const navigateToProfileLastThread = useStableCallback(
+    (nextKey: string | null, nextProject: SidebarProjectSnapshot | null) => {
+      const pendingTarget = pendingProfileNavRef.current
+        ? decodeProfileThreadTarget(pendingProfileNavRef.current.targetKey)
+        : null;
+      const effectiveCurrentTarget = pendingTarget ?? currentProfileTarget;
+      const effectiveCurrentOwnerKey = pendingTarget
+        ? resolveProfileTargetOwnerKey(pendingTarget)
+        : currentProfileTargetOwnerKey;
+      const targetMemberProjectKeys = nextProject
+        ? new Set(
+            nextProject.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
+          )
+        : null;
+      const switchTarget = resolveProfileSwitchTarget({
+        targetProfileKey: nextKey,
+        currentTarget: effectiveCurrentTarget,
+        currentTargetProfileKey: effectiveCurrentOwnerKey,
+        lastThreadByProfileKey: useUiStateStore.getState().sidebarProfileLastThreadByKey,
+        targetMemberProjectKeys,
+        threads: listedThreads,
+        delegatedUnderParent,
+        resolveDraft: (draftId) => useComposerDraftStore.getState().getDraftSession(draftId),
+      });
+      const seq = (profileSwitchNavSeqRef.current += 1);
+      if (switchTarget === null) {
+        pendingProfileNavRef.current = null;
+        return;
+      }
+      const encodedTarget = encodeProfileThreadTarget(switchTarget);
+      const targetRowKey =
+        switchTarget.kind === "thread"
+          ? scopedThreadKey(resolveListedAncestorThreadRef(switchTarget.threadRef, listedThreads))
+          : `draft:${switchTarget.draftId}`;
+      markProfileSwitchNavigationOrigin(routeReveal, targetRowKey, nextKey);
+      pendingProfileNavRef.current = { seq, targetKey: encodedTarget, scopeKey: nextKey };
+      const navigation =
+        switchTarget.kind === "thread"
+          ? router.navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(switchTarget.threadRef),
+            })
+          : router.navigate({
+              to: "/draft/$draftId",
+              params: { draftId: switchTarget.draftId },
+            });
+      void navigation.finally(() => {
+        if (pendingProfileNavRef.current?.seq === seq) {
+          pendingProfileNavRef.current = null;
+        }
+        window.requestAnimationFrame(() => {
+          clearProfileSwitchNavigationOrigin(routeReveal, targetRowKey, nextKey);
+        });
+      });
+    },
+  );
+
   const selectProfile = useStableCallback((nextKey: string | null) => {
     if (
       (nextKey === null && isAllProfileActive) ||
@@ -3830,13 +3978,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? 0
         : orderedProfileGroups.findIndex((group) => group.projectKey === nextKey) + 1;
     if (nextKey !== null && nextIndex === 0) return;
+    persistProfileLastThread({
+      encodedTarget: currentProfileTargetEncoded,
+      ownerProfileKey: currentProfileTargetOwnerKey,
+      isAllActive: isAllProfileActive,
+      activeProfileKey,
+      pendingTargetKey: pendingProfileNavRef.current?.targetKey ?? null,
+    });
     const currentIndex = activeProfileIndex === -1 ? 0 : activeProfileIndex;
     const direction: -1 | 1 = nextIndex >= currentIndex ? 1 : -1;
+    const nextProject = nextKey === null ? null : (orderedProfileGroups[nextIndex - 1] ?? null);
     setProjectScopeKeys(nextKey === null ? [] : [nextKey]);
-    triggerProfileTransition(
-      nextKey === null ? null : (orderedProfileGroups[nextIndex - 1] ?? null),
-      direction,
-    );
+    triggerProfileTransition(nextProject, direction);
+    navigateToProfileLastThread(nextKey, nextProject);
   });
 
   const stepProfile = useStableCallback((delta: -1 | 1) => {
@@ -3858,6 +4012,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const handleAddExistingProfile = useStableCallback((projectKey: string) => {
+    persistProfileLastThread({
+      encodedTarget: currentProfileTargetEncoded,
+      ownerProfileKey: currentProfileTargetOwnerKey,
+      isAllActive: isAllProfileActive,
+      activeProfileKey,
+      pendingTargetKey: pendingProfileNavRef.current?.targetKey ?? null,
+    });
     setPersistedHiddenProfileKeys(persistedHiddenProfileKeys.filter((key) => key !== projectKey));
     const nextOrder = [
       ...orderedProfileGroups.map((group) => group.projectKey).filter((key) => key !== projectKey),
@@ -3868,6 +4029,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       allOrderedProfileGroups.find((group) => group.projectKey === projectKey) ?? null;
     setProjectScopeKeys([projectKey]);
     triggerProfileTransition(addedProject, 1);
+    navigateToProfileLastThread(projectKey, addedProject);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for thread navigation shortcuts using the current thread list
@@ -3885,14 +4047,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (primaryMod && !event.altKey && !event.shiftKey) {
           const key = event.key.toLowerCase();
           if (key === "j" || event.code === "KeyJ") {
-            if (blockConfirmationShortcut(event)) return;
+            if (isAppModalPage(router.state.location.pathname) || blockConfirmationShortcut(event))
+              return;
             event.preventDefault();
             event.stopPropagation();
             stepProfile(-1);
             return;
           }
           if ((key === "l" || event.code === "KeyL") && !isPreviewFocused(document)) {
-            if (blockConfirmationShortcut(event)) return;
+            if (isAppModalPage(router.state.location.pathname) || blockConfirmationShortcut(event))
+              return;
             event.preventDefault();
             event.stopPropagation();
             stepProfile(1);
@@ -3954,6 +4118,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToThread,
     orderedRowKeys,
     routeRowKey,
+    router,
     shortcutPanelRef,
     stepProfile,
     threadByKey,
