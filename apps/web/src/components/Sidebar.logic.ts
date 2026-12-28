@@ -1072,16 +1072,19 @@ export function resolveScopedNewThreadProjectRef<
   viewed: { readonly environmentId: string; readonly projectId: string } | null | undefined;
 }): TRef | null {
   const [group, ...otherGroups] = input.scopedProjectGroups;
-  if (input.shiftKey || !group || otherGroups.length > 0) return null;
+  if (!group || otherGroups.length > 0) return null;
   const memberAt = (environmentId: string, projectId: string) =>
     group.memberProjectRefs.find(
       (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
     );
-  return (
-    (input.viewed && memberAt(input.viewed.environmentId, input.viewed.projectId)) ??
-    memberAt(group.environmentId, group.id) ??
-    null
-  );
+  const viewedMember = input.viewed
+    ? memberAt(input.viewed.environmentId, input.viewed.projectId)
+    : undefined;
+  if (input.shiftKey) {
+    // Keep the viewed thread's checkout when it belongs to this profile; otherwise start in this profile.
+    return viewedMember ? null : (memberAt(group.environmentId, group.id) ?? null);
+  }
+  return viewedMember ?? memberAt(group.environmentId, group.id) ?? null;
 }
 
 export function orderItemsByPreferredIds<TItem, TId>(input: {

@@ -1055,6 +1055,30 @@ describe("resolveScopedNewThreadProjectRef", () => {
       }),
     ).toBe(remote);
   });
+
+  it("for shift/newLocal, starts in the scoped profile when viewing another project, and defers to checkout context when already inside it", () => {
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: true,
+        scopedProjectGroups: [api],
+        viewed: viewedWeb,
+      }),
+    ).toBe(local);
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: true,
+        scopedProjectGroups: [api],
+        viewed: null,
+      }),
+    ).toBe(local);
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: true,
+        scopedProjectGroups: [api],
+        viewed: { environmentId: "env-remote", projectId: "api-remote" },
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("applySidebarThreadDrop", () => {
