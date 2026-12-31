@@ -1,4 +1,5 @@
 import { EnvironmentId, ForwardCompatibleArray } from "@t3tools/contracts/baseSchemas";
+import { SnapShotSource } from "@t3tools/contracts/chatAttachment";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import {
   collectComposerContextReferences,
@@ -7,10 +8,7 @@ import {
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
-import {
-  PersistedComposerFileAttachment,
-  PersistedComposerImageAttachment,
-} from "./composerDraftStore";
+import { PersistedComposerFileAttachment } from "./composerDraftStore";
 import { removeInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { createMemoryStorage, type StateStorage } from "./lib/storage";
 
@@ -18,17 +16,28 @@ export const PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v2";
 const LEGACY_PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v1";
 const PROMPT_STASH_STORAGE_VERSION = 2;
 
-// A sanity bound; storage quota is the real limit and reports its own failure.
-export const MAX_STASH_ENTRIES = 100;
-// Share localStorage's ~5MB quota with drafts; record oversized attachments in droppedImageNames.
-export const MAX_STASH_ENTRY_ATTACHMENT_CHARS = 2_700_000;
+export const MAX_STASH_ENTRIES = 10_000;
+// Absurd inline fallback budget; normal sessions store full image files in IndexedDB with no cap.
+export const MAX_STASH_ENTRY_ATTACHMENT_CHARS = 100_000_000;
+
+export const StashImageAttachment = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: Schema.Number,
+  source: Schema.optional(SnapShotSource),
+  // Inline data URL (legacy/fallback) or compact thumbnail when full bytes live in IndexedDB.
+  dataUrl: Schema.String,
+  storageKey: Schema.optionalKey(Schema.String),
+});
+export type StashImageAttachment = typeof StashImageAttachment.Type;
 
 const StashEntrySchema = Schema.Struct({
   id: Schema.String,
   createdAt: Schema.String,
   prompt: Schema.String,
   secretEnvironmentId: Schema.optionalKey(EnvironmentId),
-  attachments: Schema.Array(PersistedComposerImageAttachment),
+  attachments: Schema.Array(StashImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerFileAttachment)),
   droppedImageNames: Schema.Array(Schema.String),
   unreadableImageNames: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -66,16 +75,21 @@ function clearOrphanedPendingImages(entry: PromptStashEntry): PromptStashEntry {
 }
 
 export function partitionStashAttachments(
-  attachments: ReadonlyArray<PersistedComposerImageAttachment>,
+  attachments: ReadonlyArray<StashImageAttachment>,
+  maxChars: number = MAX_STASH_ENTRY_ATTACHMENT_CHARS,
 ): {
-  kept: PersistedComposerImageAttachment[];
+  kept: StashImageAttachment[];
   droppedNames: string[];
 } {
-  const kept: PersistedComposerImageAttachment[] = [];
+  const kept: StashImageAttachment[] = [];
   const droppedNames: string[] = [];
   let usedChars = 0;
   for (const attachment of attachments) {
-    if (usedChars + attachment.dataUrl.length > MAX_STASH_ENTRY_ATTACHMENT_CHARS) {
+    if (attachment.storageKey !== undefined) {
+      kept.push(attachment);
+      continue;
+    }
+    if (usedChars + attachment.dataUrl.length > maxChars) {
       droppedNames.push(attachment.name);
       continue;
     }
@@ -182,7 +196,7 @@ function persistEntries(entries: ReadonlyArray<PromptStashEntry>): {
   }
 }
 
-function readStoredEntries(): ReadonlyArray<PromptStashEntry> | null {
+export function readStoredPromptStashEntries(): ReadonlyArray<PromptStashEntry> | null {
   try {
     const raw = baseStashStorage.getItem(PROMPT_STASH_STORAGE_KEY);
     if (raw === null) return [];
@@ -205,7 +219,7 @@ function latestEntries(
   memory: ReadonlyArray<PromptStashEntry>,
   abandonedEntryId?: string,
 ): ReadonlyArray<PromptStashEntry> {
-  const stored = readStoredEntries();
+  const stored = readStoredPromptStashEntries();
   if (!stored) return memory;
   const storedIds = new Set(stored.map((entry) => entry.id));
   for (const id of unpersistedFinalizedEntryIds) {
@@ -255,7 +269,7 @@ interface PromptStashStoreState {
     entryId: string,
     images: {
       sourceImageIds: ReadonlyArray<string>;
-      attachments: ReadonlyArray<PersistedComposerImageAttachment>;
+      attachments: ReadonlyArray<StashImageAttachment>;
       droppedImageNames: ReadonlyArray<string>;
       unreadableImageNames: ReadonlyArray<string>;
     },

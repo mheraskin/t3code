@@ -61,7 +61,8 @@ function resetPromptStashStore() {
 }
 
 describe("partitionStashAttachments", () => {
-  it("keeps attachments within the budget and reports dropped names in order", () => {
+  it("keeps attachments within the budget, skips budget checks for IndexedDB-backed entries, and reports dropped names in order", () => {
+    const budget = 100;
     const small = {
       id: "a",
       name: "small.png",
@@ -73,8 +74,16 @@ describe("partitionStashAttachments", () => {
       id: "b",
       name: "huge.png",
       mimeType: "image/png",
+      sizeBytes: budget,
+      dataUrl: "x".repeat(budget),
+    };
+    const idbBacked = {
+      id: "idb",
+      name: "idb.png",
+      mimeType: "image/png",
       sizeBytes: MAX_STASH_ENTRY_ATTACHMENT_CHARS,
-      dataUrl: "x".repeat(MAX_STASH_ENTRY_ATTACHMENT_CHARS),
+      dataUrl: "x".repeat(budget),
+      storageKey: "entry-1:idb",
     };
     const alsoSmall = {
       id: "c",
@@ -83,8 +92,11 @@ describe("partitionStashAttachments", () => {
       sizeBytes: 10,
       dataUrl: "x".repeat(10),
     };
-    const { kept, droppedNames } = partitionStashAttachments([small, huge, alsoSmall]);
-    expect(kept.map((attachment) => attachment.id)).toEqual(["a", "c"]);
+    const { kept, droppedNames } = partitionStashAttachments(
+      [small, huge, idbBacked, alsoSmall],
+      budget,
+    );
+    expect(kept.map((attachment) => attachment.id)).toEqual(["a", "idb", "c"]);
     expect(droppedNames).toEqual(["huge.png"]);
   });
 });

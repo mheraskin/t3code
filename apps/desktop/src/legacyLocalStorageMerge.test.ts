@@ -65,15 +65,15 @@ describe("mergeLegacyLocalStorage", () => {
     assert.equal(storage.getItem("t3code:composer-drafts:v1"), current);
   });
 
-  it("keeps up to 100 stashed prompts", () => {
-    const v2Ids = Array.from({ length: 60 }, (_, index) => `v2-${index}`);
-    const v1Ids = Array.from({ length: 45 }, (_, index) => `v1-${index}`);
+  it("keeps up to 10,000 stashed prompts", () => {
+    const v2Ids = Array.from({ length: 6_000 }, (_, index) => `v2-${index}`);
+    const v1Ids = Array.from({ length: 4_500 }, (_, index) => `v1-${index}`);
     const storage = memoryStorage({ "t3code:prompt-stash:v2": stash(...v2Ids) });
     mergeLegacyLocalStorage(storage, { "t3code:prompt-stash:v2": stash(...v1Ids) });
     const merged = JSON.parse(storage.getItem("t3code:prompt-stash:v2")!);
     assert.deepEqual(
       merged.state.entries.map((entry: { id: string }) => entry.id),
-      [...v2Ids, ...v1Ids.slice(0, 40)],
+      [...v2Ids, ...v1Ids.slice(0, 4_000)],
     );
   });
 });
