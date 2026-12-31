@@ -498,6 +498,48 @@ export async function compressImageForStash(
   }
 }
 
+const STASH_THUMBNAIL_MAX_EDGE = 48;
+const STASH_THUMBNAIL_INLINE_BYTES = 3_000;
+
+/** Compact data URL preview for the stash drawer when full image bytes live in IndexedDB. */
+export async function createStashThumbnailDataUrl(file: File): Promise<string> {
+  try {
+    if (file.size <= STASH_THUMBNAIL_INLINE_BYTES) {
+      return await readFileAsDataUrl(file);
+    }
+    if (typeof createImageBitmap !== "function" || file.size > MAX_COMPRESSIBLE_SOURCE_BYTES) {
+      return "";
+    }
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    try {
+      const side = Math.min(bitmap.width, bitmap.height);
+      if (side <= 0) return "";
+      const dimension = Math.min(STASH_THUMBNAIL_MAX_EDGE, side);
+      const surface = createCanvas(dimension, dimension, "srgb");
+      if (!surface) return "";
+      surface.context.drawImage(
+        bitmap,
+        (bitmap.width - side) / 2,
+        (bitmap.height - side) / 2,
+        side,
+        side,
+        0,
+        0,
+        dimension,
+        dimension,
+      );
+      const blob =
+        (await encodeCanvasOnThisThread(surface.canvas, "srgb", 0.72, "image/webp")) ??
+        (await encodeCanvasOnThisThread(surface.canvas, "srgb", 0.72, "image/jpeg"));
+      return blob ? await readFileAsDataUrl(blob) : "";
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return "";
+  }
+}
+
 async function fitImageFileToMaxEdge(
   file: File,
 ): Promise<{ file: File; imageSize: ImageSize } | null> {

@@ -18,6 +18,7 @@ import {
   writePromptStashStorageForTest,
 } from "../../promptStashStore";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import { readStashImage } from "../../lib/stashImageStore";
 import { ToastProvider } from "../ui/toast";
 import { type QueuedMessageStashMove, useComposerStash } from "./useComposerStash";
 
@@ -586,4 +587,85 @@ it("keeps a recording another tab's saved draft names", async () => {
     expect(await readVoiceRecording({ name: stale.name, sizeBytes: 1 })).toBeNull(),
   );
   expect(await readVoiceRecording(saved)).not.toBeNull();
+});
+
+it("stashes and restores many multi-megabyte images via IndexedDB without dropping any", async () => {
+  const target = DraftId.make("stash-large-images");
+  using _draft = {
+    [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(target),
+  };
+  using _stash = {
+    [Symbol.dispose]: () => {
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  // 10 images x 1.5 MiB = 15 MiB total, far above the old 2.7M stash budget and ~5 MiB localStorage cap.
+  const imageCount = 10;
+  const imageSizeBytes = 1_500_000;
+  const images = Array.from({ length: imageCount }, (_, index) => {
+    const bytes = new Uint8Array(imageSizeBytes);
+    bytes[0] = index + 1;
+    const file = new File([bytes], "image.png", { type: "image/png" });
+    return {
+      type: "image" as const,
+      id: `big-img-${index}`,
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: file.size,
+      previewUrl: URL.createObjectURL(file),
+      file,
+    };
+  });
+  const promptRef = { current: "Compare all ten screenshots" };
+  let activeImages = images;
+  function StashAndRestoreHarness() {
+    const { restoreStashEntryStable, stashQueue } = useComposerStash({
+      ...queuedEditInput(target, promptRef),
+      readAttachmentDraft: () => ({ images: activeImages, files: [] }),
+    });
+    return (
+      <button
+        type="button"
+        disabled={stashQueue.length === 0}
+        onClick={() => void restoreStashEntryStable(stashQueue[0]!)}
+      >
+        Restore
+      </button>
+    );
+  }
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <StashAndRestoreHarness />
+    </ToastProvider>,
+  );
+
+  await act(pressStashShortcut);
+
+  await vi.waitFor(() => {
+    const entry = usePromptStashStore.getState().entries[0];
+    expect(entry?.pendingImageCount).toBe(0);
+    expect(entry?.attachments).toHaveLength(imageCount);
+    expect(entry?.droppedImageNames).toEqual([]);
+  });
+  const savedEntry = usePromptStashStore.getState().entries[0]!;
+  const storageKeys = savedEntry.attachments.map((attachment) => attachment.storageKey!);
+  expect(storageKeys.every((key) => typeof key === "string" && key.length > 0)).toBe(true);
+  // localStorage payload stays tiny because full image bytes live in IndexedDB.
+  expect((localStorage.getItem(PROMPT_STASH_STORAGE_KEY) ?? "").length).toBeLessThan(50_000);
+
+  activeImages = [];
+  await act(() => {
+    screen.container.querySelector("button")!.click();
+  });
+
+  await vi.waitFor(() => {
+    const restored = useComposerDraftStore.getState().getComposerDraft(target)?.images ?? [];
+    expect(restored).toHaveLength(imageCount);
+    expect(restored.every((image) => image.sizeBytes === imageSizeBytes)).toBe(true);
+  });
+  // IndexedDB blobs are cleaned up once durably restored.
+  await vi.waitFor(async () => {
+    expect(await readStashImage(storageKeys[0]!)).toBeNull();
+  });
 });

@@ -3,7 +3,7 @@ import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/compos
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
+import { BookmarkIcon, FileIcon, FileTextIcon, ImageIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -389,15 +389,25 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                     ) : null}
                     {entry.attachments.length > 0 ? (
                       <span className="flex shrink-0 items-center -space-x-1.5">
-                        {entry.attachments.slice(0, 3).map((attachment) => (
-                          <img
-                            key={attachment.id}
-                            src={attachment.dataUrl}
-                            alt=""
-                            aria-hidden="true"
-                            className="size-4 rounded border border-border/70 object-cover"
-                          />
-                        ))}
+                        {entry.attachments.slice(0, 3).map((attachment) =>
+                          attachment.dataUrl ? (
+                            <img
+                              key={attachment.id}
+                              src={attachment.dataUrl}
+                              alt=""
+                              aria-hidden="true"
+                              className="size-4 rounded border border-border/70 object-cover"
+                            />
+                          ) : (
+                            <span
+                              key={attachment.id}
+                              aria-hidden="true"
+                              className="inline-flex size-4 items-center justify-center rounded border border-border/70 bg-muted text-muted-foreground"
+                            >
+                              <ImageIcon className="size-2.5" />
+                            </span>
+                          ),
+                        )}
                       </span>
                     ) : null}
                     {(entry.files?.length ?? 0) > 0 ? (

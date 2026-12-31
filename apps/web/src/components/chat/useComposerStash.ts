@@ -11,9 +11,9 @@ import type {
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import {
   type ComposerFileAttachment,
+  type ComposerImageAttachment,
   type ComposerThreadDraftState,
   type PersistedComposerFileAttachment,
-  type PersistedComposerImageAttachment,
   composerFileMatchesReattachMarker,
   composerFileNeedsReattach,
   composerTargetKey,
@@ -24,7 +24,9 @@ import {
 import { type ComposerPromptEditorHandle } from "../ComposerPromptEditorTiptap";
 import {
   MAX_STASH_ENTRIES,
+  MAX_STASH_ENTRY_ATTACHMENT_CHARS,
   type PromptStashEntry,
+  type StashImageAttachment,
   partitionStashAttachments,
   usePromptStashStore,
 } from "../../promptStashStore";
@@ -35,7 +37,15 @@ import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
 import { collectComposerPromptInlineTokens } from "@t3tools/client-runtime/composer-editor/mentions";
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
-import { compressImageForStash } from "../../lib/imageCompression";
+import { compressImageForStash, createStashThumbnailDataUrl } from "../../lib/imageCompression";
+import {
+  deleteStashImages,
+  isStashImageStoreAvailable,
+  pruneOrphanedStashImages,
+  readStashImage,
+  saveStashImage,
+  stashImageStorageKey,
+} from "../../lib/stashImageStore";
 import {
   formatInlineContextReference,
   removeInlineContextReference,
@@ -274,10 +284,10 @@ export function useComposerStash(input: {
     }
     if (refuseRestoreDuringQuestion(menuEntry)) return;
     // Taking the entry now would leave its images nowhere to land once they finish saving.
-    const savingImages = usePromptStashStore
+    const latestMenuEntry = usePromptStashStore
       .getState()
-      .entries.find((candidate) => candidate.id === menuEntry.id)?.pendingImageCount;
-    if (savingImages) {
+      .entries.find((candidate) => candidate.id === menuEntry.id);
+    if (latestMenuEntry?.pendingImageCount) {
       toastManager.add({
         type: "info",
         title: m(msg("Restore this prompt once its images are saved.")),
@@ -290,11 +300,23 @@ export function useComposerStash(input: {
     // the next send would fail to verify. Verify BEFORE taking: the take
     // removes the entry from durable storage, and a tab closed during this
     // await must still find it there after reload.
-    const verifications = await Promise.all(
-      filesToVerify.map((file) =>
-        verifyStashedAttachmentUpload({ environmentId, attachmentId: file.attachmentId }),
-      ),
+    const storedImagesToRead = (latestMenuEntry ?? menuEntry).attachments.filter(
+      (attachment): attachment is StashImageAttachment & { readonly storageKey: string } =>
+        attachment.storageKey !== undefined,
     );
+    const [verifications, readStoredImageFiles] = await Promise.all([
+      Promise.all(
+        filesToVerify.map((file) =>
+          verifyStashedAttachmentUpload({ environmentId, attachmentId: file.attachmentId }),
+        ),
+      ),
+      Promise.all(storedImagesToRead.map((attachment) => readStashImage(attachment.storageKey))),
+    ]);
+    const restoredStoredImages = new Map<string, File>();
+    for (let index = 0; index < storedImagesToRead.length; index += 1) {
+      const file = readStoredImageFiles[index];
+      if (file) restoredStoredImages.set(storedImagesToRead[index]!.storageKey, file);
+    }
     const missingFiles = filesToVerify.filter(
       (_, index) => verifications[index]?.status === "missing",
     );
@@ -517,6 +539,7 @@ export function useComposerStash(input: {
     }
 
     let unrestoredImageNames: string[] = [];
+    const missingStoredImageNames: string[] = [];
     if (entry.attachments.length > 0) {
       // The store, not the composer's refs: a paste that just finished is already in the store
       // and no longer counted as preparing, and files restored above are already in it too.
@@ -532,18 +555,51 @@ export function useComposerStash(input: {
           countPreparingComposerImages(attachmentTargetKey),
         pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
       );
-      const pending = hydrateImagesFromPersisted(entry.attachments).filter((image) => {
+      const hydratedImages: ComposerImageAttachment[] = [];
+      const consumedStorageKeys: string[] = [];
+      for (const attachment of entry.attachments) {
+        if (attachment.storageKey !== undefined) {
+          consumedStorageKeys.push(attachment.storageKey);
+          const file = restoredStoredImages.get(attachment.storageKey);
+          if (!file) {
+            missingStoredImageNames.push(attachment.name);
+            continue;
+          }
+          hydratedImages.push({
+            type: "image",
+            id: attachment.id,
+            name: attachment.name,
+            mimeType: file.type || attachment.mimeType,
+            sizeBytes: file.size,
+            previewUrl: URL.createObjectURL(file),
+            file,
+            ...(attachment.source ? { source: attachment.source } : {}),
+          });
+          continue;
+        }
+        hydratedImages.push(...hydrateImagesFromPersisted([attachment]));
+      }
+      const pending = hydratedImages.filter((image) => {
         const key = composerImageDedupKey(image);
-        if (existingIds.has(image.id) || existingDedupKeys.has(key)) return false;
+        if (existingIds.has(image.id) || existingDedupKeys.has(key)) {
+          if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
+          return false;
+        }
         existingDedupKeys.add(key);
         return true;
       });
       const skippedImages = pending.slice(capacity);
+      for (const skipped of skippedImages) {
+        if (skipped.previewUrl.startsWith("blob:")) URL.revokeObjectURL(skipped.previewUrl);
+      }
       const restoredImages = pending.slice(0, capacity);
       if (restoredImages.length > 0) {
         addComposerDraftImages(composerDraftTarget, restoredImages, {
           onCapacityExceeded: (image) => skippedImages.push(image),
         });
+      }
+      if (durable && consumedStorageKeys.length > 0) {
+        deleteStashImages(consumedStorageKeys);
       }
       unrestoredImageNames = skippedImages.map((image) => image.name);
       // A chip for an image that did not come back (over capacity, a duplicate, or
@@ -575,10 +631,14 @@ export function useComposerStash(input: {
         ),
       );
     }
-    if (entry.unreadableImageNames && entry.unreadableImageNames.length > 0) {
+    const unreadableImageNames = [
+      ...(entry.unreadableImageNames ?? []),
+      ...missingStoredImageNames,
+    ];
+    if (unreadableImageNames.length > 0) {
       missingImageReasons.push(
         m(
-          msg`${{ names: entry.unreadableImageNames.join(", ") }} could not be read when this prompt was saved.`,
+          msg`${{ names: unreadableImageNames.join(", ") }} could not be read when this prompt was saved.`,
         ),
       );
     }
@@ -625,6 +685,11 @@ export function useComposerStash(input: {
       closeStashMenu();
     }
     if (durable && removed) {
+      deleteStashImages(
+        removed.attachments.flatMap((attachment) =>
+          attachment.storageKey !== undefined ? [attachment.storageKey] : [],
+        ),
+      );
       for (const file of removed.files ?? []) {
         forgetVoiceRecording(file.name);
         releasePersistedAttachmentUpload({
@@ -856,14 +921,33 @@ export function useComposerStash(input: {
       }
       pulseStashBadge();
 
-      // Images are re-encoded for the stash rather than stored verbatim: the
-      // composer allows up to 10MB per image, but localStorage gives the whole
-      // origin ~5MB.
-      const candidateAttachments: PersistedComposerImageAttachment[] = [];
+      // Store full image files in IndexedDB (no size cap) and keep only tiny thumbnails in
+      // localStorage so multi-image stashes never hit localStorage's ~5MB origin quota.
+      const candidateAttachments: StashImageAttachment[] = [];
+      const savedStorageKeys: string[] = [];
       const oversizedImageNames: string[] = [];
       const unreadableImageNames: string[] = [];
-      for (const image of images) {
-        const result = await compressImageForStash(image.file, undefined, {
+      const useIdb = isStashImageStoreAvailable();
+      for (const [index, image] of images.entries()) {
+        if (useIdb) {
+          const storageKey = stashImageStorageKey(entryId, image.id);
+          const saved = await saveStashImage(storageKey, image.file);
+          if (saved) {
+            savedStorageKeys.push(storageKey);
+            const thumbnailDataUrl = index < 3 ? await createStashThumbnailDataUrl(image.file) : "";
+            candidateAttachments.push({
+              id: image.id,
+              name: image.name,
+              mimeType: image.mimeType,
+              sizeBytes: image.sizeBytes,
+              dataUrl: thumbnailDataUrl,
+              storageKey,
+              ...(image.source ? { source: image.source } : {}),
+            });
+            continue;
+          }
+        }
+        const result = await compressImageForStash(image.file, MAX_STASH_ENTRY_ATTACHMENT_CHARS, {
           resize: readResizeImageAttachments(),
         });
         if (!result.ok) {
@@ -892,6 +976,7 @@ export function useComposerStash(input: {
         unreadableImageNames,
       });
       if (attached) {
+        if (savedStorageKeys.length > 0) pruneOrphanedStashImages();
         if (!imagesDurable && durable && images.length > 0) {
           toastManager.add({
             type: "warning",
@@ -904,21 +989,24 @@ export function useComposerStash(input: {
             data: { hideCopyButton: true },
           });
         }
-      } else if (kept.length > 0) {
-        toastManager.add({
-          type: "warning",
-          title: m(msg("Stashed images did not attach")),
-          description: m(
-            msg`${plural(
-              { count: kept.length },
-              {
-                one: part`That prompt was restored or deleted before ${{ count: kept.length }} image finished saving. Re-attach it if you still need it.`,
-                other: part`That prompt was restored or deleted before ${{ count: kept.length }} images finished saving. Re-attach them if you still need them.`,
-              },
-            )}`,
-          ),
-          data: { hideCopyButton: true },
-        });
+      } else {
+        deleteStashImages(savedStorageKeys);
+        if (kept.length > 0) {
+          toastManager.add({
+            type: "warning",
+            title: m(msg("Stashed images did not attach")),
+            description: m(
+              msg`${plural(
+                { count: kept.length },
+                {
+                  one: part`That prompt was restored or deleted before ${{ count: kept.length }} image finished saving. Re-attach it if you still need it.`,
+                  other: part`That prompt was restored or deleted before ${{ count: kept.length }} images finished saving. Re-attach them if you still need them.`,
+                },
+              )}`,
+            ),
+            data: { hideCopyButton: true },
+          });
+        }
       }
     };
     await stashAndEncode().finally(() => stashInFlightRef.current.delete(snapshotKey));
